@@ -357,6 +357,7 @@
   gap: 12px;
   width: 100%;
   min-height: 58px;
+  flex-wrap: wrap;
   padding: 9px 14px 9px 16px;
   border: 0;
   border-bottom: 1px solid var(--border-soft);
@@ -366,7 +367,7 @@
 .conn-model-row:last-child { border-bottom: 0; }
 .conn-model-row:hover { background: var(--bg-hover); }
 .conn-model-name {
-  flex: 1 1 auto;
+  flex: 1 1 120px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -437,7 +438,8 @@
 
 /* One pill: three text capability segments plus a single enable switch. */
 .conn-model-controls {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   padding: 2px;

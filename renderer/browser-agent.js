@@ -238,9 +238,11 @@
       this.status = options.status;
       this.onPointer = typeof options.onPointer === 'function' ? options.onPointer : () => {};
       this.getDiagnostics = typeof options.getDiagnostics === 'function' ? options.getDiagnostics : () => ({});
+      this.syncViewport = typeof options.syncViewport === 'function' ? options.syncViewport : () => {};
       this.busyTimer = null;
       this.lastSnapshot = null;
       this.heldKeys = new Map();
+      this.heldMouse = null;
       this.refCounter = 0;
       this.snapshotCounter = 0;
       this.activeRefs = new Set();
@@ -249,7 +251,54 @@
       this.actionGeneration = 0;
       this.actionEntries = new Map();
       this.activeAction = null;
+      this.observedHumanRevision = 0;
+      this.isUserEditing = options.isUserEditing || (() => false);
       this.bindEvents();
+    }
+
+    async collaboration(request = {}) {
+      if (!window.yan?.browserCollaboration) return { ok: true, revision: 0, busy: false };
+      return window.yan.browserCollaboration(this.webview.getWebContentsId(), request);
+    }
+
+    async checkCollaboration() {
+      if (this.isUserEditing()) throw Object.assign(new Error('用户正在编辑地址栏，请稍后重新观察页面再继续。'), { code: 'BROWSER_USER_ACTIVE' });
+      const result = await this.collaboration({ action: 'check', revision: this.observedHumanRevision });
+      if (result.ok === false) {
+        this.invalidateRefs();
+        throw Object.assign(new Error(result.error), { code: result.code });
+      }
+    }
+
+    async sendInput(input, { cleanup = false } = {}) {
+      const signal = this.activeAction?.controller.signal;
+      if (!cleanup && signal?.aborted) throw new DOMException('Browser action cancelled', 'AbortError');
+      if (!cleanup && this.isUserEditing()) throw Object.assign(new Error('用户正在编辑地址栏，请稍后继续。'), { code: 'BROWSER_USER_ACTIVE' });
+      if (!window.yan?.browserCollaboration) return this.webview.sendInputEvent?.(input);
+      const result = await this.collaboration({ action: 'input', input, revision: this.observedHumanRevision, cleanup });
+      if (result.ok === false) throw Object.assign(new Error(result.error), { code: result.code });
+      if (!cleanup && signal?.aborted) throw new DOMException('Browser action cancelled', 'AbortError');
+    }
+
+    interruptForUser() {
+      this.invalidateRefs();
+      for (const entry of this.actionEntries.values()) {
+        if (!entry.interactive) continue;
+        entry.humanInterrupted = true;
+        entry.controller.abort();
+      }
+      // Do not wait for the model or a long held-key action to finish yielding.
+      void this.releaseHeldKeys();
+      if (this.heldMouse) {
+        const held = this.heldMouse;
+        this.heldMouse = null;
+        void this.sendMouse('mouseUp', held.target, held.options).catch(() => {});
+        this.pointer(held.target, 'up');
+      }
+    }
+
+    userInterruptedResult() {
+      return { ok: false, code: 'BROWSER_USER_ACTIVE', error: '用户已介入操作，当前交互已停止。请等用户操作结束后重新观察页面，再决定下一步；不要直接重试原动作。' };
     }
 
     bindEvents() {
@@ -281,19 +330,28 @@
       this.setBusy(true);
       const sidebar = this.webview?.closest('.right-sidebar');
       const panel = this.webview?.closest('.rs-panel');
-      const needsFrame = (sidebar?.closest('.rs-hidden') || !panel?.classList.contains('active'))
+      const needsFrame = (sidebar?.closest('.rs-hidden') || !panel?.classList.contains('active')
+        || (panel && getComputedStyle(panel).display === 'none')
+        || this.webview?.getBoundingClientRect().width === 0)
         && !renderLeases.has(panel);
       const releaseSidebar = retainRender(sidebar);
       const releasePanel = retainRender(panel);
       try {
         // Give the hidden guest a viewport and compositor frame without opening the UI.
+        this.syncViewport();
         if (needsFrame) await new Promise(resolve => setTimeout(resolve, 100));
         return await callback();
       } catch (error) {
-        // Keep the specific code (BROWSER_GUEST_TIMEOUT, SCREENSHOT_TIMEOUT, ...)
-        // so the caller and the screenshot breaker can react to it.
-        return { ok: false, error: `浏览器操作失败：${error?.message || error}`, code: error?.code || 'BROWSER_BRIDGE_ERROR' };
+        // Electron IPC preserves the message, but may drop custom Error.code.
+        const screenshotCode = String(error?.message || '').match(/\bSCREENSHOT_[A-Z_]+\b/)?.[0];
+        return { ok: false, error: `浏览器操作失败：${error?.message || error}`, code: error?.code || screenshotCode || 'BROWSER_BRIDGE_ERROR' };
       } finally {
+        if (this.heldMouse) {
+          const held = this.heldMouse;
+          this.heldMouse = null;
+          try { await this.sendMouse('mouseUp', held.target, held.options); } catch {}
+          this.pointer(held.target, 'up');
+        }
         releasePanel();
         releaseSidebar();
         if (this.busyTimer) clearTimeout(this.busyTimer);
@@ -301,20 +359,26 @@
       }
     }
 
-    enqueueAction(operationId, callback) {
+    enqueueAction(operationId, callback, { interactive = false, observation = false } = {}) {
       const id = String(operationId || `browser-op-${++this.actionSequence}`);
       const entry = {
         id,
         generation: this.actionGeneration,
         cancelled: false,
+        interactive,
         controller: new AbortController()
       };
       this.actionEntries.set(id, entry);
       const execute = async () => {
         let timer = null;
         try {
+          if (entry.humanInterrupted) return this.userInterruptedResult();
           if (entry.cancelled || entry.generation !== this.actionGeneration) return this.cancelledResult();
           this.activeAction = entry;
+          if (interactive) await this.checkCollaboration();
+          const before = observation ? await this.collaboration() : null;
+          if (entry.humanInterrupted) return this.userInterruptedResult();
+          if (entry.controller.signal.aborted) return this.cancelledResult();
           // A guest call that never settles must not wedge the serial queue.
           // Race the callback against cancellation and a hard cap so the tail
           // always advances and the next action can run.
@@ -331,9 +395,20 @@
               }, ACTION_TIMEOUT_MS);
             })
           ]);
+          if (entry.humanInterrupted) return this.userInterruptedResult();
           if (entry.cancelled || entry.controller.signal.aborted) return this.cancelledResult();
+          if (observation && result?.ok) {
+            const after = await this.collaboration();
+            if (after.busy || after.revision !== before.revision) {
+              this.invalidateRefs();
+              return { ok: false, code: 'BROWSER_USER_ACTIVE', error: '观察期间用户仍在操作网页，请稍后重新观察。' };
+            }
+            this.observedHumanRevision = after.revision;
+          }
           return result;
         } catch (error) {
+          if (entry.humanInterrupted) return this.userInterruptedResult();
+          if (/^BROWSER_USER_/.test(error?.code || '')) return { ok: false, code: error.code, error: error.message };
           if (entry.cancelled || entry.controller.signal.aborted || error?.name === 'AbortError') return this.cancelledResult();
           if (error?.code === 'BROWSER_ACTION_TIMEOUT') return { ok: false, error: error.message, code: 'BROWSER_ACTION_TIMEOUT' };
           throw error;
@@ -421,13 +496,29 @@
       return { ok: false, error: '页面或快照已变化，请先重新调用 browser_observe 的 interactive 模式。', code: 'STALE_REF' };
     }
 
-    async executePage(expression) {
+    async executePage(expression, { cleanup = false } = {}) {
+      const entry = this.activeAction;
+      const assertActive = () => {
+        if (!cleanup && entry?.controller.signal.aborted) throw new DOMException('Browser action cancelled', 'AbortError');
+      };
+      assertActive();
       if (!this.webview?.getURL || !this.webview.getURL() || this.webview.getURL() === 'about:blank') {
         return { ok: false, error: '内置浏览器尚未打开页面。请先调用 open_builtin_browser。', code: 'BROWSER_NOT_OPEN' };
       }
       // A blocked guest main thread makes executeJavaScript never settle. Cap
       // every guest call so one stuck page cannot stall the whole tool surface.
-      return withTimeout(this.webview.executeJavaScript(expression, true), GUEST_CALL_TIMEOUT_MS, 'BROWSER_GUEST_TIMEOUT');
+      if (!cleanup && entry?.interactive && window.yan?.browserCollaboration) {
+        await this.checkCollaboration();
+        assertActive();
+        const result = await withTimeout(this.collaboration({ action: 'evaluate', expression,
+          revision: this.observedHumanRevision }), GUEST_CALL_TIMEOUT_MS, 'BROWSER_GUEST_TIMEOUT');
+        if (/^BROWSER_USER_/.test(result?.code || '')) throw Object.assign(new Error(result.error), { code: result.code });
+        assertActive();
+        return result;
+      }
+      const result = await withTimeout(this.webview.executeJavaScript(expression, true), GUEST_CALL_TIMEOUT_MS, 'BROWSER_GUEST_TIMEOUT');
+      assertActive();
+      return result;
     }
 
     // Arbitrary page-context evaluation for acceptance checks that need state
@@ -757,15 +848,15 @@
         });
         target.dispatchEvent(event);
         return { ok: true };
-      })()`);
+      })()`, { cleanup: type === 'keyup' });
     }
 
-    sendKey(type, descriptor) {
-      this.webview.sendInputEvent?.({
+    async sendKey(type, descriptor) {
+      return this.sendInput({
         type,
         keyCode: descriptor.keyCode,
         modifiers: descriptor.modifiers
-      });
+      }, { cleanup: type === 'keyUp' });
     }
 
     async releaseHeldKeys() {
@@ -774,7 +865,7 @@
       for (const entry of held) {
         try {
           if (entry.delivery === 'verified-dom-fallback') await this.fallbackKeyboardEvent(entry.descriptor, 'keyup');
-          else this.sendKey('keyUp', entry.descriptor);
+          else await this.sendKey('keyUp', entry.descriptor);
         } catch {}
       }
       return held.length;
@@ -785,16 +876,19 @@
       this.onPointer({ x: target.x, y: target.y, state });
     }
 
-    sendMouse(type, target, options = {}) {
+    async sendMouse(type, target, options = {}) {
       // DOM targets use CSS pixels; Electron guest input uses viewport DIPs.
       const zoom = this.webview.getZoomFactor?.() || 1;
-      this.webview.sendInputEvent?.({
+      if (type === 'mouseDown') this.heldMouse = { target, options };
+      const result = await this.sendInput({
         type,
         x: Math.round(target.x * zoom),
         y: Math.round(target.y * zoom),
         button: options.button || 'left',
         clickCount: Math.max(1, Number(options.clickCount) || 1)
-      });
+      }, { cleanup: type === 'mouseUp' });
+      if (type === 'mouseUp') this.heldMouse = null;
+      return result;
     }
 
     async snapshot() {
@@ -867,10 +961,10 @@
             target
           };
         }
-        this.sendMouse('mouseMove', target, { button });
+        await this.sendMouse('mouseMove', target, { button });
         this.pointer(target, 'down');
-        this.sendMouse('mouseDown', target, { button, clickCount });
-        this.sendMouse('mouseUp', target, { button, clickCount });
+        await this.sendMouse('mouseDown', target, { button, clickCount });
+        await this.sendMouse('mouseUp', target, { button, clickCount });
         this.pointer(target, 'up');
         await this.sleep(80);
         let receipt = await this.readInteractionReceipt(receiptId);
@@ -1017,7 +1111,7 @@
         const target = await this.target(ref);
         if (!target?.ok) return target;
         this.pointer(target, 'move');
-        this.sendMouse('mouseMove', target);
+        await this.sendMouse('mouseMove', target);
         await this.waitForSettle(500);
         return { ok: true, output: `已悬停 ${ref}${target.name ? `：${target.name}` : ''}` };
       });
@@ -1030,17 +1124,17 @@
         const to = await this.target(toRef);
         if (!to?.ok) return to;
         this.pointer(from, 'move');
-        this.sendMouse('mouseMove', from);
+        await this.sendMouse('mouseMove', from);
         this.pointer(from, 'down');
-        this.sendMouse('mouseDown', from);
+        await this.sendMouse('mouseDown', from);
         const steps = 8;
         for (let step = 1; step <= steps; step++) {
           const point = { ok: true, x: from.x + (to.x - from.x) * step / steps, y: from.y + (to.y - from.y) * step / steps };
           this.pointer(point, 'drag');
-          this.sendMouse('mouseMove', point);
+          await this.sendMouse('mouseMove', point);
           await this.sleep(24);
         }
-        this.sendMouse('mouseUp', to);
+        await this.sendMouse('mouseUp', to);
         this.pointer(to, 'up');
         await this.waitForSettle(900);
         return { ok: true, output: `已从 ${fromRef} 拖动到 ${toRef}。` };
@@ -1075,13 +1169,13 @@
         let finalized = false;
         let downStartedAt = Date.now();
         try {
-          this.sendKey('keyDown', descriptor);
-          if (descriptor.printable) this.sendKey('char', descriptor);
           this.heldKeys.set(descriptor.identity, { descriptor, delivery });
+          await this.sendKey('keyDown', descriptor);
+          if (descriptor.printable) await this.sendKey('char', descriptor);
           await this.sleep(45);
           let receipt = await this.readKeyboardReceipt(receiptId);
           if (!receipt?.downReceived) {
-            this.sendKey('keyUp', descriptor);
+            await this.sendKey('keyUp', descriptor);
             const fallback = await this.fallbackKeyboardEvent(descriptor, 'keydown');
             if (!fallback?.ok) return fallback;
             delivery = 'verified-dom-fallback';
@@ -1099,7 +1193,7 @@
             await this.sleep(holdDuration - elapsed);
           }
           if (delivery === 'verified-dom-fallback') await this.fallbackKeyboardEvent(descriptor, 'keyup');
-          else this.sendKey('keyUp', descriptor);
+          else await this.sendKey('keyUp', descriptor);
           const releasedAt = Date.now();
           released = true;
           this.heldKeys.delete(descriptor.identity);
@@ -1141,7 +1235,7 @@
             this.heldKeys.delete(descriptor.identity);
             try {
               if (held.delivery === 'verified-dom-fallback') await this.fallbackKeyboardEvent(descriptor, 'keyup');
-              else this.sendKey('keyUp', descriptor);
+              else await this.sendKey('keyUp', descriptor);
             } catch {}
           }
           if (!finalized) {
@@ -1371,25 +1465,25 @@
       if (!Number.isFinite(start.x) || !Number.isFinite(start.y)) return { ok: false, error: '需要有效的视口坐标 x、y。', code: 'INVALID_POINTER_COORDINATES' };
       return this.withAction(async () => {
         this.pointer(start, 'move');
-        this.sendMouse('mouseMove', start, { button });
+        await this.sendMouse('mouseMove', start, { button });
         if (action === 'hover') return { ok: true, output: `已将 Agent 指针移动到 ${start.x}, ${start.y}。` };
         if (action === 'click') {
           this.pointer(start, 'down');
-          this.sendMouse('mouseDown', start, { button });
-          this.sendMouse('mouseUp', start, { button });
+          await this.sendMouse('mouseDown', start, { button });
+          await this.sendMouse('mouseUp', start, { button });
           this.pointer(start, 'up');
         } else if (action === 'drag') {
           const end = { ok: true, x: Math.round(Number(toX)), y: Math.round(Number(toY)) };
           if (!Number.isFinite(end.x) || !Number.isFinite(end.y)) return { ok: false, error: '拖动需要有效的 to_x、to_y。', code: 'INVALID_POINTER_COORDINATES' };
           this.pointer(start, 'down');
-          this.sendMouse('mouseDown', start, { button });
+          await this.sendMouse('mouseDown', start, { button });
           for (let step = 1; step <= 10; step++) {
             const point = { ok: true, x: start.x + (end.x - start.x) * step / 10, y: start.y + (end.y - start.y) * step / 10 };
             this.pointer(point, 'drag');
-            this.sendMouse('mouseMove', point, { button });
+            await this.sendMouse('mouseMove', point, { button });
             await this.sleep(20);
           }
-          this.sendMouse('mouseUp', end, { button });
+          await this.sendMouse('mouseUp', end, { button });
           this.pointer(end, 'up');
         } else {
           return { ok: false, error: `不支持的指针操作：${action}`, code: 'INVALID_POINTER_ACTION' };
@@ -1402,8 +1496,10 @@
     async screenshot({ fullSize = false, force = false } = {}) {
       return this.withAction(async () => {
         if (!this.webview?.getWebContentsId || !window.yan?.browserCapturePage) return { ok: false, error: '当前 Electron 版本不支持内置浏览器截图。', code: 'SCREENSHOT_UNAVAILABLE' };
-        // capturePage 经由 GPU/Viz 合成器。合成器卡住时这个 Promise 可能永远不落地
-        // 并连带冻结主进程,所以必须自己设上界,失败后交给主进程侧的熔断器处理。
+        const rect = this.webview.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return { ok: false, code: 'SCREENSHOT_NO_VIEWPORT',
+          error: '浏览器渲染视口为空，无法截图。请检查宿主面板的布局和可见性。' };
+        // Main bounds both native capture and CDP fallback inside this budget.
         // Capture first: the guest's JS main thread may be busy while the
         // compositor is still able to produce a frame.
         const capture = await withTimeout(
@@ -1438,6 +1534,9 @@
           output: `已截取当前页面：${url}`,
           url,
           capturedAt: new Date().toISOString(),
+          captureBackend: capture?.backend || 'native',
+          recovered: capture?.recovered === true,
+          captureAttempts: capture?.attempts || [],
           captureState: captureState?.url ? captureState : null,
           viewport: capture?.width ? { width: capture.width, height: capture.height } : null,
           hash: capture?.hash || '',

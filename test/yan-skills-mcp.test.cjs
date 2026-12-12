@@ -78,6 +78,68 @@ function createClient(dataDir, extraEnv = {}) {
   return { child, request };
 }
 
+async function readPage(client, name, args) {
+  const { result } = await client.request('tools/call', { name, arguments: args });
+  assert.equal(result.isError, false, result.structuredContent?.error);
+  assert.equal(result.content.length, 1);
+  const wire = result.content[0].text;
+  assert.ok(Buffer.byteLength(wire) <= 50 * 1024, 'MCP text fits the V2 byte limit');
+  assert.equal(wire.split('\n').length, 1, 'document newlines stay inside the JSON string');
+  const page = JSON.parse(wire);
+  assert.deepEqual(page, result.structuredContent);
+  return page;
+}
+
+test('custom agents survive stale settings saves, concurrent creators and a restarted MCP', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-agent-create-'));
+  const clients = [createClient(dir), createClient(dir)];
+  t.after(() => { for (const client of clients) client.child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const configPath = path.join(dir, 'config.json');
+  const agent = { id: 'custom-whale', name: '大肥鱼', description: 'Q 版梗图', systemPrompt: '完整原稿', tools: ['yan_media_generate_image'] };
+  const legacy = { ...agent, id: 'custom-existing' };
+  const stale = { customAgents: [legacy] };
+  fs.writeFileSync(configPath, JSON.stringify(stale));
+  const create = client => client.request('tools/call', { name: 'create_agent', arguments: agent });
+  const attempts = await Promise.all(clients.map(create));
+  assert.deepEqual(attempts.map(res => res.result.isError).sort(), [false, true]);
+  const { createConfigStore } = require('../lib/main/config');
+  const { writeAtomic } = require('../lib/yan-core/store');
+  const store = createConfigStore({ configPath, ensureDirs() {}, safeStorage: { isEncryptionAvailable: () => false }, writeAtomic });
+  store.saveConfig(stale);
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath)).customAgents.map(a => a.id), [legacy.id, agent.id]);
+  const prompt = require('../lib/custom-agent-prompt-files').promptFilePath(dir, agent.id);
+  fs.writeFileSync(prompt, '在编辑器里修改的原稿');
+  clients.push(createClient(dir)); // This fixture replaces config.json with an empty settings snapshot.
+  const list = async () => (await readPage(clients.at(-1), 'list_agents', {})).agents;
+  assert.deepEqual((await list()).map(a => a.id), [legacy.id, agent.id]);
+  assert.equal((await list())[1].systemPrompt, '在编辑器里修改的原稿');
+  await readPage(clients[0], 'create_agent', { ...agent, systemPrompt: '新版原稿', replace_existing: true });
+  store.saveConfig(stale);
+  assert.equal((await list())[1].systemPrompt, '新版原稿');
+  const profiles = require('../lib/custom-agent-store');
+  profiles.updateTools(configPath, agent.id, ['read']);
+  assert.deepEqual((await list())[1].tools, ['read']);
+  profiles.remove(configPath, legacy.id);
+  store.saveConfig(stale);
+  assert.deepEqual((await list()).map(a => a.id), [agent.id]);
+});
+
+async function finishInstructions(client, args, first) {
+  let text = first.instructions;
+  let page = first;
+  while (!page.complete) {
+    assert.equal(page.next.byte_offset, Buffer.byteLength(text));
+    page = await readPage(client, 'read_skill_resource', { ...args, ...page.next });
+    assert.ok(page.contentBytes > 0);
+    assert.equal(page.byteOffset, Buffer.byteLength(text));
+    text += page.content;
+  }
+  assert.equal(page.next, undefined);
+  assert.equal(Buffer.byteLength(text), first.instructionBytes);
+  assert.equal(crypto.createHash('sha256').update(text).digest('hex'), first.instructionSha256);
+  return text;
+}
+
 test('pet tool exposes functional data binding and installs a widget without artwork', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-pet-mcp-'));
   const client = createClient(dataDir);
@@ -179,6 +241,8 @@ test('read_skill returns a structured per-task skip without failing MCP', async 
   assert.equal(readSkill.inputSchema.properties.task_id.type, 'string');
   assert.equal(readResource.inputSchema.properties.chunk_index.type, 'integer');
   assert.equal(readResources.inputSchema.properties.chunks.type, 'array');
+  assert.equal(readResource.inputSchema.properties.byte_offset.type, 'integer');
+  assert.equal(readResources.inputSchema.properties.cursor.type, 'object');
   assert.deepEqual(readSkill.inputSchema.required, ['id', 'task_id']);
 
   const available = await client.request('tools/call', {
@@ -192,52 +256,16 @@ test('read_skill returns a structured per-task skip without failing MCP', async 
   assert.equal(available.result.structuredContent.complete, true);
   assert.equal('skillDocument' in available.result.structuredContent, false);
 
-  const hallmark = await client.request('tools/call', {
-    name: 'read_skill',
-    arguments: { id: largeSkillId, task_id: 'run-hallmark' }
-  });
-  const hallmarkResult = hallmark.result.structuredContent;
-  assert.equal(hallmark.result.isError, false);
+  const scope = { id: largeSkillId, task_id: 'run-hallmark' };
+  const hallmarkResult = await readPage(client, 'read_skill', scope);
   assert.equal(hallmarkResult.delivery, 'chunked');
   assert.equal(hallmarkResult.complete, false);
   assert.equal(hallmarkResult.inputTokensPerSecond, 10_000);
   assert.equal(hallmarkResult.chunkBytes, 64 * 1024);
   assert.equal(hallmarkResult.chunkCount >= 2, true);
-  assert.equal(hallmarkResult.chunkPlan.length, hallmarkResult.chunkCount);
-  assert.equal('instructions' in hallmarkResult, false);
+  assert.match(hallmarkResult.instructions, /^# Lossless fixture/);
   assert.equal('skillDocument' in hallmarkResult, false);
-  assert.equal(Buffer.byteLength(JSON.stringify(hallmarkResult), 'utf8') < 16 * 1024, true);
-
-  const chunks = await Promise.all(hallmarkResult.chunkPlan.map(plan => client.request('tools/call', {
-    name: 'read_skill_resource',
-    arguments: { id: largeSkillId, task_id: 'run-hallmark', ...plan }
-  })));
-  const batched = await client.request('tools/call', {
-    name: 'read_skill_resources',
-    arguments: {
-      id: largeSkillId,
-      task_id: 'run-hallmark',
-      chunks: hallmarkResult.chunkPlan
-    }
-  });
-  assert.equal(batched.result.isError, false);
-  assert.equal(batched.result.structuredContent.count, hallmarkResult.chunkCount);
-  assert.equal(batched.result.structuredContent.chunks.length, hallmarkResult.chunkCount);
-  const reconstructed = chunks
-    .map(response => response.result.structuredContent)
-    .sort((left, right) => left.chunkIndex - right.chunkIndex)
-    .map(chunk => chunk.content)
-    .join('');
-  assert.equal(
-    crypto.createHash('sha256').update(reconstructed, 'utf8').digest('hex'),
-    hallmarkResult.instructionSha256
-  );
-  for (const response of chunks) {
-    assert.equal(response.result.isError, false);
-    assert.equal(response.result.structuredContent.contentBytes <= 64 * 1024, true);
-    assert.equal(response.result.structuredContent.chunkBytes, hallmarkResult.chunkBytes);
-    assert.equal(Buffer.byteLength(JSON.stringify(response.result.structuredContent), 'utf8') < 72 * 1024, true);
-  }
+  await finishInstructions(client, scope, hallmarkResult);
 
   const cachedHallmark = await client.request('tools/call', {
     name: 'read_skill',
@@ -271,25 +299,110 @@ test('read_skill returns a structured per-task skip without failing MCP', async 
   assert.deepEqual(repeated.result.structuredContent, called.result.structuredContent);
 });
 
-test('high-throughput Hallmark delivery keeps the root document in one model payload', async () => {
+test('high-throughput Hallmark delivery includes instructions in the first model-visible page', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-skills-speed-'));
   const hallmarkDirectory = path.join(dataDir, 'skills', 'hallmark');
   fs.mkdirSync(path.dirname(hallmarkDirectory), { recursive: true });
   fs.cpSync(path.join(appRoot, 'lib', 'skills', 'hallmark'), hallmarkDirectory, { recursive: true });
   const client = createClient(dataDir);
   try {
-    const listed = await client.request('tools/call', {
-      name: 'read_skill',
-      arguments: { id: 'hallmark', task_id: 'speed-test', input_tokens_per_second: 10_000 }
-    });
-    assert.equal(listed.result.isError, false);
-    assert.equal(listed.result.structuredContent.delivery, 'inline');
-    assert.equal(listed.result.structuredContent.complete, true);
-    assert.ok(listed.result.structuredContent.instructionBytes > 60_000);
+    const scope = { id: 'hallmark', task_id: 'speed-test', input_tokens_per_second: 10_000 };
+    const first = await readPage(client, 'read_skill', scope);
+    assert.equal(first.delivery, 'chunked');
+    assert.equal(first.complete, false);
+    assert.ok(first.instructions.length > 0 && first.instructionBytes > 60_000);
+    await finishInstructions(client, scope, first);
   } finally {
     client.child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('oversized catalog metadata leaves short instructions visible inline', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-skill-page-metadata-'));
+  const scope = { id: 'large-description', task_id: 'metadata-run' };
+  const directory = path.join(dataDir, 'skills', scope.id);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'SKILL.md'), '---\nname: large-description\ndescription: ' + '长'.repeat(18_000) +
+    '\n---\nRead the [notes](notes.md).');
+  fs.writeFileSync(path.join(directory, 'notes.md'), 'Notes.');
+  const client = createClient(dataDir);
+  t.after(() => { client.child.kill(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  const page = await readPage(client, 'read_skill', scope);
+  assert.equal(page.complete, true);
+  assert.equal(page.name, scope.id);
+  assert.deepEqual(page.referencedFiles, ['notes.md']);
+  assert.ok(page.instructions.startsWith('Read the [notes](notes.md).'));
+});
+
+test('escaped UTF-8 pages preserve whole resources and previously issued logical chunk indices', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-skill-utf8-pages-'));
+  const scope = { id: 'page-fixture', task_id: 'page-run' };
+  const directory = path.join(dataDir, 'skills', scope.id);
+  fs.mkdirSync(directory, { recursive: true });
+  const instructions = 'Begin\n' + '中🙂"\\\n\t\u001f'.repeat(3_300) + 'End';
+  fs.writeFileSync(path.join(directory, 'SKILL.md'), '---\nname: page-fixture\ndescription: Pages\n---\n' + instructions);
+  const chunkBytes = 65_536;
+  // The 4-byte character straddles the old logical chunk boundary.
+  const head = 'a'.repeat(chunkBytes - 1);
+  const tail = '🙂' + instructions;
+  const target = path.join(directory, 'notes.md');
+  fs.writeFileSync(target, head + tail);
+  fs.writeFileSync(path.join(directory, 'empty.md'), '');
+  const client = createClient(dataDir);
+  t.after(() => { client.child.kill(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+  const first = await readPage(client, 'read_skill', scope);
+  assert.ok(first.instructionBytes < 50 * 1024, 'raw bytes alone would have qualified as inline');
+  assert.equal(first.complete, false, 'the JSON-escaped document requires another page');
+  assert.ok((await finishInstructions(client, scope, first)).startsWith(instructions));
+
+  const plan = [1, 0].map(chunk_index => ({ path: 'notes.md', chunk_index, chunk_bytes: chunkBytes }));
+  const scopeWithChunk = { ...scope, ...plan[1] };
+  const part = await readPage(client, 'read_skill_resource', scopeWithChunk);
+  assert.equal(part.complete, false);
+  const rest = await readPage(client, 'read_skill_resource', { ...scope, ...part.next });
+  assert.equal(rest.complete, true);
+  assert.equal(rest.byteOffset, part.contentBytes);
+  assert.equal(part.content + rest.content, head);
+  assert.equal(rest.chunkSha256, crypto.createHash('sha256').update(head).digest('hex'));
+
+  const args = { ...scope, chunks: [...plan, { path: 'empty.md', chunk_index: 0 }] };
+  let batch = await readPage(client, 'read_skill_resources', args);
+  assert.equal(batch.complete, false);
+  assert.equal(batch.chunks[0].path, 'empty.md');
+  assert.equal(batch.chunks[0].batchIndex, 2);
+  assert.equal(batch.chunks[0].content, '');
+  assert.ok(batch.next.cursor.byte_offset > 0, 'continuation falls inside a logical chunk');
+  const pieces = ['', ''];
+  let pages = 0;
+  for (;;) {
+    assert.ok(++pages <= 5);
+    assert.equal(batch.count, batch.chunks.length);
+    for (const item of batch.chunks.filter(chunk => chunk.path === 'notes.md')) {
+      assert.equal(item.batchIndex, 1 - item.chunkIndex);
+      assert.equal(item.byteOffset, Buffer.byteLength(pieces[item.chunkIndex]));
+      assert.equal(item.contentBytes, Buffer.byteLength(item.content));
+      pieces[item.chunkIndex] += item.content;
+      if (item.complete) assert.equal(crypto.createHash('sha256').update(pieces[item.chunkIndex]).digest('hex'), item.chunkSha256);
+    }
+    if (batch.complete) break;
+    const continued = { ...args, ...batch.next };
+    batch = await readPage(client, 'read_skill_resources', continued);
+    if (pages === 1) assert.deepEqual(await readPage(client, 'read_skill_resources', continued), batch);
+  }
+  assert.equal(batch.next, undefined);
+  assert.deepEqual(pieces, [head, tail]);
+
+  const readError = async args => (await client.request('tools/call', { name: 'read_skill_resource', arguments: args })).result;
+  assert.equal((await readError({ ...scope, ...part.next, task_id: 'different-task' })).isError, true);
+  const invalidOffset = await readError({ ...scope, ...plan[0], byte_offset: 1 });
+  assert.equal(invalidOffset.isError, true);
+  assert.match(invalidOffset.structuredContent.error, /UTF-8/);
+  fs.appendFileSync(target, 'revision');
+  const stale = await readError({ ...scope, ...part.next });
+  assert.equal(stale.isError, true);
+  assert.match(stale.structuredContent.error, /已改变/);
 });
 
 test('bundled Hallmark ignores a legacy two-file shadow and serves packaged resources', async () => {

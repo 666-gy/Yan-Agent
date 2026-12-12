@@ -25,7 +25,7 @@ test('a reused PID with a different start identity is not the owner', async () =
 
 test('an unreadable identity never steals a live owner', async () => {
   const alive = await ownerProcessAlive({ pid: 42, identity: 'start-1', lockMtimeMs: 0,
-    aliveOf: () => true, identityOf: async () => '' });
+    aliveOf: () => true, identityOf: async () => '', listedOf: async () => null });
   assert.equal(alive, true);
 });
 
@@ -53,13 +53,57 @@ test('legacy owner files keep a process that started before the lock', async () 
 
 test('legacy owner files stay conservative when the start time is unavailable', async () => {
   const alive = await ownerProcessAlive({ pid: 3820, lockMtimeMs: Date.now(),
-    aliveOf: () => true, identityOf: async () => '' });
+    aliveOf: () => true, identityOf: async () => '', listedOf: async () => null });
   assert.equal(alive, true);
 });
 
 test('processStartMs converts .NET process start ticks', () => {
   const ms = Date.parse('2026-11-02T11:01:06Z');
   assert.equal(processStartMs(toTicks(ms)), ms);
+});
+
+test('Windows EPERM ghost PID does not retain either a current or legacy lock', async () => {
+  for (const identity of ['old-start', undefined]) {
+    assert.equal(await ownerProcessAlive({ pid: 8528, identity, platform: 'win32',
+      aliveOf: () => true, identityOf: async () => '', listedOf: async () => false }), false);
+  }
+});
+
+test('unreadable live process and failed process enumeration retain ownership', async () => {
+  for (const listed of [true, null]) {
+    assert.equal(await ownerProcessAlive({ pid: 8528, identity: 'old-start', platform: 'win32',
+      aliveOf: () => true, identityOf: async () => '', listedOf: async () => listed }), true);
+  }
+});
+
+test('a Windows service PID (session 0) with unreadable identity is a reused PID', async () => {
+  for (const identity of ['old-start', undefined]) {
+    assert.equal(await ownerProcessAlive({ pid: 1892, identity, platform: 'win32',
+      aliveOf: () => true, identityOf: async () => '', listedOf: async () => true, sessionOf: async () => 0 }), false);
+  }
+  for (const session of [1, null]) {
+    assert.equal(await ownerProcessAlive({ pid: 1892, identity: 'old-start', platform: 'win32',
+      aliveOf: () => true, identityOf: async () => '', listedOf: async () => true, sessionOf: async () => session }), true);
+  }
+});
+
+test('session parsing reads the session number of the requested PID only', () => {
+  const { sessionFromCsv } = require('../lib/kernel-v2/ownership');
+  const csv = '"svchost.exe","1892","Services","0","43,856 K"';
+  assert.equal(sessionFromCsv(csv, 1892), 0);
+  assert.equal(sessionFromCsv('"electron.exe","5968","Console","1","231,504 K"', 5968), 1);
+  assert.equal(sessionFromCsv(csv, 5968), null);
+  assert.equal(sessionFromCsv('INFO: No tasks are running', 1892), null);
+});
+
+test('process table parsing distinguishes absence from failed or malformed output', () => {
+  const { listedProcessFromCsv } = require('../lib/kernel-v2/ownership');
+  const csv = '"System Idle Process","0","Services","0","8 K"\r\n"Yan Agent.exe","1234","Console","1","12,000 K"';
+  assert.equal(listedProcessFromCsv(csv, 8528), false);
+  assert.equal(listedProcessFromCsv(csv, 1234), true);
+  assert.equal(listedProcessFromCsv('', 8528), null);
+  assert.equal(listedProcessFromCsv('ERROR: access denied', 8528), null);
+  assert.equal(listedProcessFromCsv(csv + '\nmalformed', 8528), null);
 });
 
 function fixture(t) {

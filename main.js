@@ -69,6 +69,7 @@ const { createSessionStore } = require('./lib/session-store');
 const { createScheduledTasksStore } = require('./lib/scheduled-tasks-store');
 const { registerScheduledTasksIpc } = require('./lib/main/ipc-scheduled-tasks');
 const { createScheduledTaskScheduler } = require('./lib/main/scheduled-task-scheduler');
+const { createScheduledTaskBridge } = require('./lib/main/scheduled-task-bridge');
 const { registerGitIpc } = require('./lib/main/ipc-git');
 const { registerGhIpc } = require('./lib/main/ipc-gh');
 const { registerFilesMediaIpc } = require('./lib/main/ipc-files-media');
@@ -92,6 +93,10 @@ if (e2eUserDataDir) {
   fs.mkdirSync(e2eUserDataDir, { recursive: true });
   app.setPath('userData', path.resolve(e2eUserDataDir));
 }
+
+const reportUpdatedWindow = process.platform === 'win32' && process.argv.includes('--updated')
+  ? require('./lib/update-restart-receipt').beginUpdateRestart(app.getPath('userData'), app.getVersion())
+  : undefined;
 
 const isE2EMode = process.env.YAN_E2E_MODE === '1';
 // Only zh-CN.pak ships (electronLanguages), so pin the Chromium locale to it
@@ -188,8 +193,6 @@ const recovery = createRecoveryRuntime({
 let mainRendererReady = false;
 let pendingFocusMain = process.argv.includes('--show-main');
 let quickInputWindow = null;
-let quickInputGlowWindow = null;
-let quickInputGlowDisplayId = null;
 let quickInputActive = false;
 let registeredQuickInputShortcut = '';
 const DEFAULT_QUICK_INPUT_SHORTCUT = 'CommandOrControl+Shift+Y';
@@ -247,11 +250,13 @@ const BROWSER_AGENT_BRIDGE_ACTIONS = new Set([
 let browserAgentBridgeServer = null;
 let browserAgentBridgePort = 0;
 const sessionAgentBridgeToken = crypto.randomBytes(32).toString('hex');
+const scheduledTaskBridgeToken = crypto.randomBytes(32).toString('hex');
 const sessionAgentBridgePending = new Map();
 const SESSION_AGENT_BRIDGE_MAX_BYTES = 8 * 1024 * 1024;
-const SESSION_AGENT_ACTIONS = new Set(['create_handoff', 'read_source_context']);
+const SESSION_AGENT_ACTIONS = new Set(['create_handoff', 'new_session', 'read_source_context']);
 const OPEN_CODE_SESSION_TOOL_ACTIONS = Object.freeze({
   yan_session_create_handoff: 'create_handoff',
+  yan_session_new_session: 'new_session',
   yan_session_read_source_context: 'read_source_context'
 });
 let sessionAgentBridgeServer = null;
@@ -261,8 +266,8 @@ let sessionAgentBridgePort = 0;
 // Paths & storage
 // ---------------------------------------------------------------------------
 // 用户数据统一存放在固定目录 YanData，更新/重装后保留会话、配置与记忆。
-const userDataDir = app.getPath('userData');
-const STABLE_DATA_DIR = path.join(userDataDir, 'YanData');
+const { profileDataDir } = require('./lib/main/profile-data-dir');
+const STABLE_DATA_DIR = profileDataDir(app.getPath('userData'));
 
 const dataDir = STABLE_DATA_DIR;
 
@@ -518,8 +523,6 @@ function getMainContext() {
         pendingFocusMain: stateCell(() => pendingFocusMain, value => { pendingFocusMain = value; }),
         isQuiting: stateCell(() => isQuiting, value => { isQuiting = value; }),
         quickInputWindow: stateCell(() => quickInputWindow, value => { quickInputWindow = value; }),
-        quickInputGlowWindow: stateCell(() => quickInputGlowWindow, value => { quickInputGlowWindow = value; }),
-        quickInputGlowDisplayId: stateCell(() => quickInputGlowDisplayId, value => { quickInputGlowDisplayId = value; }),
         quickInputActive: stateCell(() => quickInputActive, value => { quickInputActive = value; }),
         registeredQuickInputShortcut: stateCell(() => registeredQuickInputShortcut, value => { registeredQuickInputShortcut = value; }),
         petWindow: stateCell(() => petWindow, value => { petWindow = value; }),
@@ -570,9 +573,13 @@ const bridges = registerBridges(getMainContext(), {
     readBoundSourceContext: (...args) => sessionStore.readBoundSourceContext(...args),
     readSessionRecord: (...args) => sessionStore.readSessionRecord(...args),
     validateHandoffTarget: (...args) => sessionStore.validateHandoffTarget(...args),
+    createNewSessionFrom: (...args) => sessionStore.createNewSessionFrom(...args),
     resolveWorkspaceSessionForHandoff: (...args) => sessionStore.resolveWorkspaceSessionForHandoff(...args)
   },
-  configStore: { loadConfig: (...args) => configStore.loadConfig(...args) },
+  configStore: {
+    loadConfig: (...args) => configStore.loadConfig(...args),
+    saveConfig: (...args) => configStore.saveConfig(...args)
+  },
   modelState: { normalizeAgentModelSelection: (...args) => modelState.normalizeAgentModelSelection(...args) },
   visionRelay: { getVisionRelayModels: (...args) => visionRelay.getVisionRelayModels(...args) },
   browserHelpers,
@@ -624,6 +631,16 @@ require('./lib/main/plugins-runtime').registerPluginsRuntime(getMainContext(), {
 });
 
 // ---------------------------------------------------------------------------
+// Runtime UI extensions (lib/main/ui-extensions.js)
+// User folders under YanData/ui-extensions load into the renderer without a
+// rebuild, so a personal toolbar button no longer requires repackaging.
+// ---------------------------------------------------------------------------
+require('./lib/main/ui-extensions').registerUiExtensions(getMainContext(), {
+  dataDir,
+  getMainWindow: () => mainWindow
+});
+
+// ---------------------------------------------------------------------------
 // IPC: Text-to-speech, updates, VS Code, PowerShell, review host
 // (lib/main/ipc-tools.js)
 // ---------------------------------------------------------------------------
@@ -633,6 +650,7 @@ registerToolsIpc(getMainContext());
 // Window runtime (lib/main/windows/*) — plan T2.2-T2.5
 // ---------------------------------------------------------------------------
 const mainWindows = registerMainWindow(getMainContext(), {
+  reportUpdatedWindow,
   configureBrowserGuest: bridges.configureBrowserGuest,
   applyWindowIcon,
   windowIconPngPath,
@@ -701,6 +719,7 @@ registerGhIpc(getMainContext());
 // Session store (lib/session-store.js, lib/main/ipc-session.js)
 // ---------------------------------------------------------------------------
 const sessionStore = createSessionStore({
+  normalizeAgentPreset: preset => require('./lib/custom-agents').normalizeAgentPreset(preset, configStore.loadConfig().customAgents || []),
   sessionsDir,
   ensureDirs,
   mainWindow: stateCell(() => mainWindow, value => { mainWindow = value; }),
@@ -723,12 +742,22 @@ const sessionStore = createSessionStore({
 });
 registerSessionIpc(getMainContext(), sessionStore, skillsRuntime, { onDeleted: id => backgroundBash.cancelSession(id) });
 const scheduledTasksStore = createScheduledTasksStore({ file: path.join(STABLE_DATA_DIR, 'scheduled-tasks.json') });
+const desktopOperations = require('./lib/kernel-v2/desktop-operations').createDesktopOperations({ appRoot, dataDir: STABLE_DATA_DIR });
 const scheduledTaskScheduler = createScheduledTaskScheduler({
+  operations: desktopOperations,
   store: scheduledTasksStore,
   getMainWindow: () => mainWindow,
   isRendererReady: () => mainRendererReady
 });
 registerScheduledTasksIpc(getMainContext(), scheduledTasksStore, { onChange: () => scheduledTaskScheduler.refresh() });
+const scheduledTaskBridge = createScheduledTaskBridge({
+  store: scheduledTasksStore,
+  token: scheduledTaskBridgeToken,
+  onChange: () => {
+    scheduledTaskScheduler.refresh();
+    if (mainWindow && !mainWindow.isDestroyed() && mainRendererReady) mainWindow.webContents.send('scheduled-tasks:changed');
+  }
+});
 if (process.env.YAN_E2E_MODE === '1') global.__YAN_E2E_SESSION_STORE__ = sessionStore;
 const localHistorySettings = require('./lib/main/local-history-settings').createLocalHistorySettings({
   app, shell, configStore, sessionsDir, sessionStore, isSessionRunActive: sessionStore.isSessionRunActive
@@ -791,6 +820,8 @@ const mcpServerBuilders = createMcpServers({
   getBrowserAgentBridgePort: () => browserAgentBridgePort,
   sessionAgentBridgeToken,
   getSessionAgentBridgePort: () => sessionAgentBridgePort,
+  scheduledTaskBridgeToken,
+  getScheduledTaskBridgePort: () => scheduledTaskBridge.getPort(),
   providerBridgeToken: providerIpc.bridgeToken,
   getProviderBridgePort: () => providerIpc.bridgePort(),
   continualHarnessPath,
@@ -903,10 +934,10 @@ const runContext = {
   reviewCompletedRunMemory
 };
 
-const backgroundBash = require('./lib/main/background-bash').registerBackgroundBash({ ipcMain, getMainWindow: () => mainWindow, runContext });
+const backgroundBash = require('./lib/main/background-bash').registerBackgroundBash({ ipcMain, getMainWindow: () => mainWindow, runContext, operations: desktopOperations });
+require('./lib/main/preview-playback').registerPreviewPlayback({ ipcMain, getMainWindow: () => mainWindow, appRoot, dataDir: STABLE_DATA_DIR, sessionStore, skillsRuntime, backgroundBash });
 runContext.nestedSessions = require('./lib/main/nested-sessions').registerNestedSessions({
-  app, ipcMain, BrowserWindow, screen, appRoot, dataDir: STABLE_DATA_DIR, getMainWindow: () => mainWindow, runContext,
-  configureBrowserGuest: bridges.configureBrowserGuest, windowIconPngPath
+  app, ipcMain, appRoot, dataDir: STABLE_DATA_DIR, getMainWindow: () => mainWindow, runContext
 });
 runContext.browserWindows = require('./lib/main/browser-window').registerBrowserWindows(getMainContext(), {
   appRoot,
@@ -947,7 +978,11 @@ registerOpenCodeIpc(getMainContext(), {
   bridges
 });
 
+
 registerConfigIpc(getMainContext(), {
+  buildYanMediaEnvironment: mcpServerBuilders.buildYanMediaEnvironment,
+  mcpRuntimeConfig,
+  mcpServers,
   configStore,
   appRoot,
   dataDir,
@@ -1047,6 +1082,8 @@ app.whenReady().then(async () => {
     if (e2eOrphanShutdownStarted) return;
     await bridges.startSessionAgentBridge();
     if (e2eOrphanShutdownStarted) return;
+    await scheduledTaskBridge.start();
+    if (e2eOrphanShutdownStarted) return;
     await providerIpc.startProviderBridge();
     if (e2eOrphanShutdownStarted) return;
   } catch (error) {
@@ -1090,6 +1127,7 @@ app.on('before-quit', () => {
   localHistorySettings.stop();
   scheduledTaskScheduler.stop();
   backgroundBash.close();
+  desktopOperations.close();
   remoteControl.stop();
   // 退出流程里的同步清理可能耗时数秒,不能被记成卡死。
   hangGuard.stop();
@@ -1115,6 +1153,7 @@ app.on('before-quit', () => {
   skillsRuntime.stopYanSkillWatcher();
   bridges.stopBrowserAgentBridge();
   bridges.stopSessionAgentBridge();
+  scheduledTaskBridge.stop();
   providerIpc.stopProviderBridge();
   // before-quit returns immediately and the process exits with it, so an async
   // close() would never finish: the kernel would survive the app and keep its

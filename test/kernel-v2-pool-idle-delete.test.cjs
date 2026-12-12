@@ -54,6 +54,24 @@ test('a live owner falls back instead of deleting files under a running kernel',
   assert.equal(fs.existsSync(storageDir), true);
 });
 
+test('Windows ghost PID returning EPERM cannot block permanent idle deletion', { skip: process.platform !== 'win32' }, async t => {
+  const { root, storageDir, runtimeDir, pool } = fixture(t);
+  const ghostPID = 2147483647;
+  const realKill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === ghostPID) throw Object.assign(new Error('access denied'), { code: 'EPERM' });
+    return realKill(pid, signal);
+  });
+  fs.writeFileSync(path.join(runtimeDir, 'owner.json'), JSON.stringify({
+    owner: 'ghost', hostPID: ghostPID, childPID: ghostPID,
+    hostIdentity: 'old-host', childIdentity: 'old-kernel'
+  }));
+  const result = await pool.deleteKernelSessionTrees([kernelId], root, { yanSessionId });
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(storageDir), false);
+  assert.equal(pool.status().kernels, 0);
+});
+
 test('a legacy copy prevents direct directory removal', async (t) => {
   const { root, storageDir, pool } = fixture(t);
   let DatabaseSync;

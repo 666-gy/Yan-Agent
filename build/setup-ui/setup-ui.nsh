@@ -7,6 +7,7 @@ Var YanUiProcess
 Var YanUiRequest
 Var YanUiPid
 Var YanUiTries
+Var YanUpdateRestart
 
 ; The native frontend owns only presentation. NSIS continues to own elevation,
 ; upgrade/uninstall, payload extraction, registry, shortcuts and PATH changes.
@@ -57,7 +58,14 @@ Function YanSetupStart
   yan_ui_wait_choice:
     ReadINIStr $YanUiRequest "$YanUiFile" "Setup" "Request"
     ${If} $YanUiRequest == "install"
+      ClearErrors
       ReadINIStr $INSTDIR "$YanUiFile" "Setup" "InstallDir"
+      ${If} ${Errors}
+      ${OrIf} $INSTDIR == ""
+        WriteINIStr "$YanUiFile" "Setup" "Phase" "failed"
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
       ReadINIStr $YanAddToPathRequested "$YanUiFile" "Setup" "AddToPath"
       WriteINIStr "$YanUiFile" "Setup" "Phase" "preparing"
       SetSilent silent
@@ -96,6 +104,12 @@ Function YanSetupWaitForClose
 FunctionEnd
 
 Function .onInstSuccess
+  ${If} $YanUpdateRestart == "1"
+  !ifdef isForceRun
+  ${AndIfNot} ${isForceRun}
+  !endif
+    ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${PRODUCT_FILENAME}.exe" "open" "--updated"
+  ${EndIf}
   ${If} $YanUiFile != ""
     WriteINIStr "$YanUiFile" "Setup" "Phase" "complete"
     Call YanSetupWaitForClose

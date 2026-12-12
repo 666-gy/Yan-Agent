@@ -26,8 +26,8 @@ fs.mkdirSync(workspace);
       const input = el('composer').getBoundingClientRect();
       return {
         empty: el('pageChat').classList.contains('empty'),
-        parent: el('taskBarFolderWrap').parentElement.id,
-        dock: css('rightDock').display,
+        parent: el('composerWorkspacePicker').parentElement.id,
+        dock: el('rightDockLaunch').getBoundingClientRect().width,
         titleBg: getComputedStyle(document.querySelector('.titlebar')).backgroundColor,
         sidebarBg: css('sidebar').backgroundColor,
         titleBorder: getComputedStyle(document.querySelector('.titlebar')).borderBottomWidth,
@@ -47,27 +47,27 @@ fs.mkdirSync(workspace);
       assert.equal(metrics.empty, true);
       assert.equal(await page.locator('#taskBar').isVisible(), false, 'new task must hide the whole task bar');
       assert.equal(metrics.parent, 'newTaskWorkspaceSlot');
-      assert.equal(metrics.dock, 'none');
+      assert.equal(metrics.dock, 0);
       assert.equal(metrics.titleBg, 'rgba(0, 0, 0, 0)');
       assert.equal(metrics.titleBorder, '0px');
       assert.equal(metrics.corner, '0px');
       assert.equal(metrics.taskBg, 'rgba(0, 0, 0, 0)');
-      assert.ok(parseFloat(metrics.taskBorder) > 0 && parseFloat(metrics.taskBorder) <= 1);
+      assert.equal(metrics.taskBorder, '0px');
       assert.ok(metrics.panelHeight <= 32 && Math.abs(metrics.overlap) <= 1 && metrics.inset >= 10,
         `separate raised workspace panel must meet the input without overlap: ${JSON.stringify(metrics)}`);
       assert.ok(metrics.greeting > 0);
     }
 
-    // Existing native picker and persistence still serve the relocated control.
+    // Existing native picker and persistence still serve the composer control.
     await app.evaluate(({ dialog }, folder) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
     }, workspace);
-    await page.locator('#taskBarFolder').click();
+    await page.locator('#composerWorkspaceButton').click();
     await page.locator('[data-workspace-choice="pick"]').click();
     await page.waitForFunction(folder => state.currentSession.workspace === folder, workspace);
-    assert.equal((await page.locator('#taskBarFolderName').textContent()).trim(), 'workspace');
+    assert.equal((await page.locator('#composerWorkspaceName').textContent()).trim(), 'workspace');
     assert.equal((await inspect()).parent, 'newTaskWorkspaceSlot');
-    await page.locator('#taskBarFolder').focus();
+    await page.locator('#composerWorkspaceButton').focus();
     await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.workspaceChoice), 'recent');
     await page.keyboard.press('ArrowDown');
@@ -75,17 +75,18 @@ fs.mkdirSync(workspace);
     await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.workspaceChoice), 'blank');
     await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'taskBarFolder');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'composerWorkspaceButton');
     assert.equal(await page.locator('#workspaceChoiceMenu').isVisible(), false);
-    await page.locator('#taskBarFolder').click();
+    await page.locator('#composerWorkspaceButton').click();
     await page.locator('[data-workspace-choice="blank"]').click();
     await page.waitForFunction(() => state.currentSession.workspace === '');
-    await page.locator('#taskBarFolder').click();
+    await page.locator('#composerWorkspaceButton').click();
     await page.locator('[data-workspace-choice="pick"]').click();
     await page.waitForFunction(folder => state.currentSession.workspace === folder, workspace);
 
     // Exercise the actual Enter submission path, stubbing only model execution.
     await page.evaluate(() => {
+      getAgentModelSelection = () => ({ modelType: 'text', providerId: 'fixture', modelId: 'fixture' });
       runOpenCodeLoop = async () => ({ content: 'Verified reply', agentRun: null });
       setComposerText('Check the Agent shell');
       syncComposerAfterInput();
@@ -97,17 +98,20 @@ fs.mkdirSync(workspace);
     const started = await inspect();
     assert.equal(started.empty, false);
     assert.equal(await page.locator('#taskBar').isVisible(), true, 'first submitted message reveals the task bar');
-    assert.equal(started.parent, '', 'workspace control returns to the task-bar row');
-    assert.equal(await page.locator('#taskBar #taskBarFolderWrap').count(), 1);
-    assert.notEqual(started.dock, 'none');
+    assert.equal(started.parent, 'newTaskWorkspaceSlot', 'picker stays in the composer');
+    assert.equal(await page.locator('#taskBar #composerWorkspacePicker').count(), 0);
+    assert.notEqual(started.dock, 0);
     assert.equal(await page.locator('#newTaskWorkspace').isVisible(), false);
-    assert.equal(await page.locator('#taskBarFolder').getAttribute('aria-haspopup'), null);
+    assert.equal(await page.locator('#taskBarOpenFolder').getAttribute('aria-haspopup'), null);
+    await app.evaluate(({ shell }) => { shell.showItemInFolder = folder => { globalThis.revealedWorkspace = folder; }; });
+    await page.locator('#taskBarOpenFolder').click();
+    assert.equal(await app.evaluate(() => globalThis.revealedWorkspace), workspace);
     const previousSessionId = await page.evaluate(() => state.currentSession.id);
     assert.equal(await page.locator('#taskBarNewTask').isVisible(), false);
     await page.evaluate(() => setLeftSidebarOpen(false));
     const grouped = await page.evaluate(() => {
       const pen = document.querySelector('#taskBarNewTask');
-      const folder = document.querySelector('#taskBarFolder');
+      const folder = document.querySelector('#taskBarOpenFolder');
       const group = folder.parentElement;
       return { penX: pen.getBoundingClientRect().left, folderX: folder.getBoundingClientRect().left,
         border: getComputedStyle(group).borderTopWidth,
@@ -134,10 +138,10 @@ fs.mkdirSync(workspace);
     assert.equal(await page.locator('#taskBar').isVisible(), false, 'returning to a new task hides the bar again');
     assert.notEqual(await page.evaluate(() => state.currentSession.id), previousSessionId);
     assert.equal(await page.evaluate(() => state.currentSession.workspace), workspace);
-    assert.equal(await page.locator('#sidebar').isVisible(), false, 'new task must keep the sidebar hidden');
+    assert.equal(await page.locator('#sidebarToggle').getAttribute('aria-expanded'), 'false', 'new task must keep the sidebar hidden');
     assert.equal(await page.locator('#taskBarNewTask').isVisible(), false, 'new-task panel only shows its workspace selector');
     assert.equal((await inspect()).parent, 'newTaskWorkspaceSlot');
-    assert.equal((await inspect()).dock, 'none');
+    assert.equal((await inspect()).dock, 0);
     await page.evaluate(() => setLeftSidebarOpen(false));
     assert.ok(parseFloat((await inspect()).corner) >= 12);
     await page.evaluate(() => setLeftSidebarOpen(true));

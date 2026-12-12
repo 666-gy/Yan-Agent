@@ -187,14 +187,14 @@ test('stable MCP runtime routes calls through the latest task context', async t 
   assert.equal(expired.result.isError, true);
   assert.match(expired.result.structuredContent.error, /no live yan harness task context matches/i);
 
-  // A one-character transcription slip must still land on the live context.
+  // An expired or foreign id must never resolve to a similar live task.
   const mistyped = `${mcp.taskId.slice(0, -1)}${mcp.taskId.slice(-1) === 'a' ? 'b' : 'a'}`;
   const typo = await mcp.request('tools/call', {
     name: 'get_refinement_status',
     arguments: { task_id: mistyped }
   });
-  assert.equal(typo.result.isError, false, typo.result.structuredContent?.error);
-  assert.equal(typo.result.structuredContent.ok, true);
+  assert.equal(typo.result.isError, true);
+  assert.match(typo.result.structuredContent.error, /no live yan harness task context matches/i);
 });
 
 test('durable refinement activates before the current turn releases its pending request', async t => {

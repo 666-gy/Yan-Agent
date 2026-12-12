@@ -5,6 +5,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { createDeletionFence } = require('../lib/deletion-fence');
 
+const { isNestedWorkspace } = require('../lib/nested-sessions/task-workspace');
+
 async function readWorkspaceMeta(dataDir) {
   // Read only Yan's workspace visibility preference from a consistent copy of
   // its Electron store. Never open the live database with a second writer.
@@ -52,7 +54,8 @@ async function readProjects(dataDir) {
     let task;
     try { task = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8')); } catch { continue; }
     if (!task.id || archives[task.id] || task.archived || deleted.has(task.id)) continue;
-    const workspace = String(task.workspace || '').trim();
+    const workspace = String(task.nested?.parentId ? task.nested.projectWorkspace || '' : task.workspace || '').trim();
+    if (isNestedWorkspace(workspace)) continue;
     const key = workspace.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || 'blank';
     if (meta[key]?.hidden) continue;
     if (workspace) { try { await fs.access(workspace); } catch { continue; } }

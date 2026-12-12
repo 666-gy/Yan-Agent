@@ -19,6 +19,9 @@ const resourcesRoot = process.argv[2]
 const archive = path.join(resourcesRoot, 'app.asar');
 const unpackedRoot = path.join(resourcesRoot, 'app.asar.unpacked');
 require('node:child_process').execFileSync(process.execPath,
+  [path.join(__dirname, 'verify-packaged-plugins.cjs'), unpackedRoot],
+  { stdio: 'inherit', windowsHide: true });
+require('node:child_process').execFileSync(process.execPath,
   [path.join(__dirname, 'verify-packaged-web.cjs'), unpackedRoot],
   { stdio: 'inherit', windowsHide: true });
 require('node:child_process').execFileSync(process.execPath,
@@ -51,11 +54,13 @@ function exists(rel) {
   return node.unpacked ? fs.existsSync(unpackedPath(rel)) : true;
 }
 
+function readAsarBytes(rel) {
+  return headerNode(rel)?.unpacked ? fs.readFileSync(unpackedPath(rel))
+    : asar.extractFile(archive, String(rel).split('/').join(path.sep));
+}
+
 function readAsarText(rel) {
-  const node = headerNode(rel);
-  if (!node) return '';
-  if (node.unpacked) return fs.readFileSync(unpackedPath(rel), 'utf8');
-  return asar.extractFile(archive, String(rel).split('/').join(path.sep)).toString('utf8');
+  return headerNode(rel) ? readAsarBytes(rel).toString('utf8') : '';
 }
 
 const html = readAsarText('renderer/index.html');
@@ -101,6 +106,7 @@ const required = [
   'lib/external-agents/journal.js',
   'lib/external-agents/detect-desktop.ps1',
   'lib/native/yan-desktop-bridge.exe',
+  'lib/native/YanUpdate.exe',
   'lib/native/yan-shell-job.exe',
   'lib/yan-computer-mcp.js',
   'lib/cua-driver-runtime.js',
@@ -175,6 +181,13 @@ if (exists(katexStylesheet)) {
 for (const ref of refs) {
   const resolved = resolveRef(ref);
   if (resolved && !exists(resolved)) missing.push(`${resolved} (referenced by renderer/index.html as ${ref})`);
+  else if (resolved && /\.js$/i.test(resolved)) {
+    try {
+      const bytes = readAsarBytes(resolved);
+      new vm.Script(bytes.toString('utf8'), { filename: resolved });
+      if (!bytes.equals(fs.readFileSync(path.join(appRoot, resolved)))) throw Error('packaged script differs from source');
+    } catch (error) { missing.push(`${resolved} (${error.message})`); }
+  }
 }
 for (const rel of required) {
   if (!exists(rel)) missing.push(`${rel} (required runtime file)`);

@@ -35,6 +35,14 @@ test('markCompleted sets and clears the task unread marker', () => {
   assert.equal(menu.markUnread('sess_b'), true);
   assert.equal(menu.markRead('sess_b'), true);
   assert.equal(menu.markRead('sess_b'), false);
+  menu.markUnread('main');
+  const children = Array.from({length: 4}, (_, i) => ({id: 'child' + i, nested: {parentId: 'main'}}));
+  for (const c of children) menu.markUnread(c.id);
+  menu.clearNestedUnread([{id: 'main'}, ...children]);
+  assert.deepEqual(JSON.parse(values.get('yan-task-unread')), ['main']);
+  global.window.yan = {nestedPanelSessionId: children[0].id};
+  assert.equal(menu.markCompleted(children[0].id, false), false);
+  assert.equal(menu.markRead('main'), false, 'a panel cannot overwrite main window unread state');
   delete global.localStorage;
   delete global.document;
   delete global.window;

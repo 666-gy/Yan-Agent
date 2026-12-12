@@ -69,8 +69,8 @@ let connectionCustomModels = [];
 let connectionDetectedModels = [];
 const connectionModelCache = new Map();
 
-const CONNECTION_MODEL_CAP_ORDER = Object.freeze(['multimodal', 'image', 'video']);
-const CONNECTION_MODEL_CAP_LABELS = Object.freeze({ multimodal: '多模态', image: '生图', video: '生视频' });
+const CONNECTION_MODEL_CAP_ORDER = Object.freeze(['multimodal', 'audioInput', 'videoInput', 'image', 'video']);
+const CONNECTION_MODEL_CAP_LABELS = Object.freeze({ multimodal: '多模态', audioInput: '读音频', videoInput: '读视频', image: '生图', video: '生视频' });
 const CONNECTION_MODEL_TYPE_LABELS = Object.freeze({ text: '文本', image: '图像', video: '视频' });
 
 function officialConnectionPreset(preset) {

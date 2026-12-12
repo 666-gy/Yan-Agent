@@ -19,8 +19,8 @@ const owner = '1234567890abcdef';
         require(${JSON.stringify(path.join(root, 'lib/main/computer-control-desktop'))}).registerComputerControlDesktop({
           ...electron, paths: { dataDir: ${JSON.stringify(dir)}, appRoot: ${JSON.stringify(root)} },
           // Isolate the fixture from the user's running control session and cursor scheme.
-          spawnCursor() { return require('child_process').spawn(process.execPath, ['-e',
-            'console.log("ready");process.stdin.resume();process.stdin.on("end",()=>process.exit(0))'],
+          spawnCursor() { global.cursorStarts = (global.cursorStarts || 0) + 1; return require('child_process').spawn(process.execPath, ['-e',
+            'console.log(JSON.stringify({type:"taskbar",autoHide:' + (global.cursorStarts > 1) + '}));console.log("ready");process.stdin.resume();process.stdin.on("end",()=>process.exit(0))'],
             { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe','pipe','pipe'], windowsHide: true }); },
           globalShortcut: { register(key, callback) { global.escape = callback; return true; },
             unregister() {} }
@@ -55,7 +55,18 @@ const owner = '1234567890abcdef';
     await opened?.waitForURL('**/computer-control-overlay/index.html');
     const overlay = app.windows().find(page => page.url().includes('computer-control-overlay'));
     if (!overlay) throw new Error(`Desktop overlay did not open: ${await first}`);
+    const rendererErrors = [];
+    overlay.on('pageerror', error => rendererErrors.push(error.message));
     await overlay.locator('.status-pill').waitFor();
+    await overlay.waitForFunction(() => document.body.dataset.lightRenderer === 'webgl' && document.body.classList.contains('entering'));
+    // Native window sizes can round by one DIP at fractional display scales.
+    assert.equal(await app.evaluate(({ BrowserWindow, screen }) => {
+      const displays = screen.getAllDisplays();
+      const windows = BrowserWindow.getAllWindows().filter(win => win.getTitle() === 'Yan Agent 电脑操控');
+      return windows.length === displays.length && windows.every(win => displays.some(display => ['x','y','width','height'].every(key => Math.abs(win.getBounds()[key] - display.workArea[key]) <= 1)));
+    }), true, 'visible taskbars are excluded on every display');
+    assert.equal(await overlay.locator('#intelligence-light').evaluate(canvas => canvas.width > 0 && canvas.height > 0 && canvas.width * canvas.height <= 3690000), true);
+    assert.equal(await overlay.locator('.control-overlay').evaluate(el => getComputedStyle(el, '::before').content), 'none', 'old blue overlay is removed');
     assert.match(await overlay.locator('.status-pill').innerText(), /Yan Agent 正在操控你的电脑.*按 Esc 退出/s);
     assert.equal(await overlay.locator('button').count(), 0);
     assert.equal(await overlay.locator('img').evaluate(img => img.complete && img.naturalWidth > 0), true);
@@ -64,12 +75,33 @@ const owner = '1234567890abcdef';
       window.controlPointerFeedback({ type: 'move', x: 150, y: 200 });
       window.controlPointerFeedback({ type: 'click', x: 150, y: 200 });
     });
-    await overlay.waitForFunction(() => {
-      const canvas = document.getElementById('pointer-feedback');
-      return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v > 0);
-    });
+    assert.equal(await overlay.locator('.pointer-click').count(), 1);
     fs.mkdirSync(path.join(root, 'output/playwright/computer-control'), { recursive: true });
     await overlay.screenshot({ path: path.join(root, 'output/playwright/computer-control/desktop-overlay.png') });
+    await overlay.waitForFunction(() => !document.querySelector('.pointer-click'));
+    await overlay.evaluate(() => {
+      window.controlPointerFeedback({ type: 'click', x: 150, y: 200, time: Date.now() - 1000 });
+      window.controlPointerFeedback({ type: 'click', x: -100, y: 200 });
+    });
+    assert.equal(await overlay.locator('.pointer-click').count(), 0, 'stale or off-display clicks must not reappear');
+    assert.equal(await overlay.evaluate(() => {
+      for (let i = 0; i < 100; i++) window.controlPointerFeedback({ type: 'click', x: 150, y: 200 });
+      return document.querySelectorAll('.pointer-click').length;
+    }), 8, 'rapid clicks have a fixed layer budget');
+    await overlay.waitForFunction(() => !document.querySelector('.pointer-click'));
+    await overlay.emulateMedia({ reducedMotion: 'reduce' });
+    await overlay.evaluate(() => window.controlLight.start());
+    assert.equal(await overlay.locator('.status-pill').evaluate(el => getComputedStyle(el).animationName), 'none');
+    await overlay.emulateMedia({ reducedMotion: 'no-preference' });
+    await overlay.evaluate(() => window.controlLight.start());
+    // A lost GPU context leaves a static colorful indicator, with input and
+    // release still available and no animation loop retrying a dead context.
+    await overlay.evaluate(() => document.getElementById('intelligence-light').dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+    assert.equal(await overlay.locator('body').getAttribute('data-light-renderer'), 'fallback');
+    assert.equal(await overlay.locator('#intelligence-light').isVisible(), false);
+    assert.equal(await overlay.locator('.control-overlay').evaluate(el => getComputedStyle(el).borderRadius), '0px');
+    await overlay.evaluate(() => { window.controlLight.stop(); window.controlLight.start(); });
+    assert.deepEqual(rendererErrors, []);
     await app.evaluate(() => { global.escape(); global.run.steps++; });
     assert.match(await first, /COMPUTER_CONTROL_RELEASED/);
     assert.match(await queued, /COMPUTER_CONTROL_RELEASED/);
@@ -83,7 +115,14 @@ const owner = '1234567890abcdef';
     assert.equal((await adapter.call(4, 'end_session')).isError, undefined);
     await observe('run-2');
     const next = adapter.call(5, 'click').then(() => null, e => e.message);
-    await app.waitForEvent('window', { timeout: 20000 });
+    const nextOverlay = await app.waitForEvent('window', { timeout: 20000 });
+    await nextOverlay.waitForURL('**/computer-control-overlay/index.html');
+    await nextOverlay.waitForFunction(() => document.body.classList.contains('entering'));
+    assert.equal(await app.evaluate(({ BrowserWindow, screen }) => {
+      const displays = screen.getAllDisplays();
+      const windows = BrowserWindow.getAllWindows().filter(win => win.getTitle() === 'Yan Agent 电脑操控');
+      return windows.length === displays.length && windows.every(win => displays.some(display => ['x','y','width','height'].every(key => Math.abs(win.getBounds()[key] - display.bounds[key]) <= 1)));
+    }), true, 'auto-hidden taskbar space is included on every display');
     await app.evaluate(() => global.lifecycle.emit('run-ended', 'run-2'));
     assert.match(await next, /COMPUTER_CONTROL_RELEASED/);
     await observe('run-3');
@@ -96,7 +135,7 @@ const owner = '1234567890abcdef';
     assert.ok(!result.isError, JSON.stringify(result));
     const ended = await native.request('tools/call', { name: 'end_session', arguments: {} });
     assert.ok(!ended.isError, JSON.stringify(ended));
-    console.log('PASS: desktop overlay, Esc releases active/queued input without cancelling task, next run can acquire, completion cleans up, real CUA read-only smoke.');
+    console.log('PASS: desktop overlay, Esc releases active/queued input without cancelling task, next run can acquire, completion cleans up, visible/auto-hidden taskbar bounds, square fallback corners, real CUA read-only smoke.');
   } finally {
     await native?.close(); await adapter?.close(); await app?.close();
     fs.rmSync(dir, { recursive: true, force: true });

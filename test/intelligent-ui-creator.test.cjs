@@ -35,10 +35,13 @@ test('Creator bridge requires matching observed input and task ownership with co
   const observe = (id, args, callId) => bridges.trackSessionAgentToolClaim(id, {
     type: 'session.next.tool.called', data: { callID: callId, tool: 'yan_session_intelligent_ui_creator', input: args }
   });
-  observe('r1', start, 'start');
+  const { task_id, ...modelStart } = start;
+  observe('r2', modelStart, 'start');
+  observe('r1', modelStart, 'start');
   const result = await bridges.dispatchSessionAgentCommand('intelligent_ui_creator', start);
   assert.equal(result.intelligent_ui.id, 'r1');
   assert.equal(runs.get('r2').intelligentUi, undefined);
+  await assert.rejects(bridges.dispatchSessionAgentCommand('intelligent_ui_creator', { ...start, task_id: 'r2' }), /未启用/);
   await assert.rejects(bridges.dispatchSessionAgentCommand('intelligent_ui_creator', start), /来源任务/);
   const wrong = { ...start, task_id: 'r2' };
   observe('r1', wrong, 'wrong');

@@ -9,19 +9,19 @@ const { bundledCatalog, undiscoveredConfig } = require('../lib/mcp-tool-catalog'
 const appRoot = path.resolve(__dirname, '..');
 
 test('bundled catalogs never substitute for unknown, disabled or changed entrypoints', () => {
-  const command = [process.execPath, path.join(appRoot, 'lib/yan-plugin-mcp.js')];
-  assert.equal(bundledCatalog('yan_plugin', { type: 'local', command }).length, 3);
-  assert.equal(bundledCatalog('yan_plugin', { type: 'local', command, disabled: true }), null);
-  assert.equal(bundledCatalog('yan_plugin', { type: 'local', command: [process.execPath, 'different.js'] }), null);
+  const command = [process.execPath, path.join(appRoot, 'lib/yan-web-mcp.js')];
+  assert.equal(bundledCatalog('yan_web', { type: 'local', command }).length, 3);
+  assert.equal(bundledCatalog('yan_web', { type: 'local', command, disabled: true }), null);
+  assert.equal(bundledCatalog('yan_web', { type: 'local', command: [process.execPath, 'different.js'] }), null);
   assert.equal(bundledCatalog('third_party', { type: 'local', command }), null);
-  const entry = require('../lib/kernel-v2/mcp-catalogs.json').yan_plugin;
-  const previous = entry.dependencies['yan-plugin-mcp.js'];
+  const entry = require('../lib/kernel-v2/mcp-catalogs.json').yan_web;
+  const previous = entry.dependencies['yan-web-mcp.js'];
   try {
-    entry.dependencies['yan-plugin-mcp.js'] = 'stale';
-    assert.equal(bundledCatalog('yan_plugin', { type: 'local', command }), null);
-  } finally { entry.dependencies['yan-plugin-mcp.js'] = previous; }
+    entry.dependencies['yan-web-mcp.js'] = 'stale';
+    assert.equal(bundledCatalog('yan_web', { type: 'local', command }), null);
+  } finally { entry.dependencies['yan-web-mcp.js'] = previous; }
   assert.deepEqual(Object.keys(undiscoveredConfig({ mcp: { servers: {
-    yan_plugin: { type: 'local', command }, external: { type: 'remote', url: 'https://example.invalid' }
+    yan_web: { type: 'local', command }, external: { type: 'remote', url: 'https://example.invalid' }
   } } }).mcp.servers), ['external']);
 });
 

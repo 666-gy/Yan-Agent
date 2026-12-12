@@ -29,4 +29,4 @@ HTML can call window.yanUi.getState() and await window.yanUi.setState(JSON) to r
 
 ## Delivery
 
-Use the same Creator and task_id for start/render. One panel per turn; later render replaces its revision. Research first, check representative calculations and the main interaction, then render. Tool success confirms delivery, not correct calculations or browser verification. Keep the final answer concise and independently understandable. Do not link HTML files or open a separate browser. If rendering fails, fix the specific error once or provide a usable text answer.
+Use the same Creator in this turn for start/render. One panel per turn; later render replaces its revision. Research first, check representative calculations and the main interaction, then render. Tool success confirms delivery, not correct calculations or browser verification. Keep the final answer concise and independently understandable. Do not link HTML files or open a separate browser. If rendering fails, fix the specific error once or provide a usable text answer.

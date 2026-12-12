@@ -134,11 +134,11 @@ test('OpenCode does not scan or expose native Skills', () => {
   assert.match(system, /Yan Skills read_skill/);
   assert.match(system, /Yan installed Skill catalog/);
   assert.match(system, /demo \| Demo \| demo/);
-  assert.match(system, /fetch every chunkPlan entry with read_skill_resource in one parallel tool batch via read_skill_resources/);
-  assert.match(system, /reconstruct the exact instruction document in chunk_index order/);
+  assert.match(system, /While complete is false, call read_skill_resource with the same id and throughput plus next/);
+  assert.match(system, /read_skill_resources batch, repeat the original arguments with its returned cursor until complete/);
   assert.match(system, /input_tokens_per_second|high-throughput/iu);
-  assert.match(system, /Use native write for a complete new text file/);
-  assert.match(system, /Do not use apply_patch Add File or a Bash here-string/);
+  assert.match(system, /Combine related hunks into one mutation/);
+  assert.doesNotMatch(system, /\bapply_patch\b/);
   assert.doesNotMatch(system, /prefer (?:a )?Bash here-string/iu);
   assert.doesNotMatch(system, /native skill tool/);
 });

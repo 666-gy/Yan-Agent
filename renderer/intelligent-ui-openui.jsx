@@ -20,6 +20,7 @@ function mount(code,lang,title) {
   // Historical programs keep their original component signatures and state schema.
   if (/\bApp\s*\(/.test(code.replace(/"(?:\\.|[^"\\])*"/g, '""'))) return mountLegacy(code,lang,title);
   const t = translator(lang);
+  document.body.classList.add('yan-openui-body');
   const element = document.createElement('main'); element.className='yan-ui-program';
   const notice = document.createElement('p'); notice.className='yan-ui-save'; notice.setAttribute('role','status'); notice.hidden=true;
   document.body.append(element,notice);

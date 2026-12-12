@@ -108,7 +108,7 @@ test('Yan browser MCP transports operation identity and cancellation', async t =
   const initialized = await mcp.request(1, 'initialize', { protocolVersion: '2025-03-26' });
   assert.equal(initialized.result.serverInfo.name, 'Yan Built-in Browser');
   const listed = await mcp.request(2, 'tools/list');
-  assert.equal(listed.result.tools.length, 19);
+  assert.equal(listed.result.tools.length, 21);
   for (const name of ['browser_snapshot', 'browser_read_page', 'browser_status', 'browser_focus', 'browser_history', 'browser_type']) {
     assert.ok(!listed.result.tools.some(tool => tool.name === name), name);
   }

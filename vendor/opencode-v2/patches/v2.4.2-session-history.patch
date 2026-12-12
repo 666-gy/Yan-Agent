@@ -1,0 +1,128 @@
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+index eac9415..59cec78 100644
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -304,6 +304,14 @@ export const layer = Layer.effect(
+       return { context: model === context.model ? context : { ...context, model }, cap }
+     })
+ 
++    const diagnostics = (trigger: Trigger) => {
++      const estimate = (trigger.reason === "manual" ? undefined : trigger.estimate) ?? estimatePrompt(trigger.context)
++      const limit = trigger.context.model.limit
++      const threshold = calculateCeiling(limit, state.get().buffer)
++      return { yanContext: { reason: trigger.reason, beforeTokens: total(estimate), ...estimate,
++        threshold: Number.isFinite(threshold) ? threshold : 0, contextWindow: limit.input || limit.context } }
++    }
++
+     const compact = Effect.fn("SessionCompaction.compact")(function* (trigger: Trigger): Effect.fn.Return<Outcome> {
+       const settings = state.get()
+       const context = trigger.context
+@@ -329,7 +337,7 @@ export const layer = Layer.effect(
+       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
+       // opens here, before any wait, so a background summary still being written shows as a running compaction.
+       if (trigger.reason !== "manual")
+-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
++        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" }, { metadata: diagnostics(trigger) })
+       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+       const compaction = swapped
+         ? Effect.succeed(swapped)
+@@ -501,7 +509,11 @@ export const layer = Layer.effect(
+       background?: Background,
+     ): Effect.fn.Return<Result, Failure> {
+       const context = trigger.context
+-      const messages = background?.messages ?? context.messages
++      const messages = (background?.messages ?? context.messages).map((message): SessionMessage.Info => {
++        if (message.type !== "assistant" || (message.model.providerID === context.model.ref.providerID && message.model.id === context.model.ref.id)) return message
++        const text = SessionRecentText.messageToText({ ...message, content: message.content.filter((part) => part.type !== "reasoning") })
++        return { ...message, content: text ? [{ type: "text", text }] : [] }
++      })
+       const split = splitConversation(messages, keep)
+       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
+       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
+@@ -964,7 +976,7 @@ export const layer = Layer.effect(
+           }
+         : {}
+       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
+-      const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
++      const metadata = { ...listed, ...outcome.metadata, ...diagnostics(trigger) }
+ 
+       yield* bus.publish(
+         SessionEvent.Compaction.Ended,
+diff --git a/packages/core/src/session/execution/subagent-report.ts b/packages/core/src/session/execution/subagent-report.ts
+index 14b808b..32132a1 100644
+--- a/packages/core/src/session/execution/subagent-report.ts
++++ b/packages/core/src/session/execution/subagent-report.ts
+@@ -137,7 +137,9 @@ export const make = (deps: Deps) => {
+     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
+     const initial = yield* deps.store.get(sessionID)
+     // An automation run's child finishes quietly; only a follow-up the parent sent through a Job reports back.
+-    if ((!initial?.parentID || Automation.isRunSession(sessionID)) && jobState.mode === "none") {
++    // Yan delivers managed child results through its desktop delegation bridge.
++    const desktopManaged = typeof initial?.metadata?.yanTaskId === "string"
++    if ((!initial?.parentID || Automation.isRunSession(sessionID) || desktopManaged) && jobState.mode === "none") {
+       return {
+         commit: () => deps.store.release(sessionID),
+         deliver: Effect.void,
+diff --git a/packages/core/src/session/runner/to-llm-message.ts b/packages/core/src/session/runner/to-llm-message.ts
+index e0d9ebd..e24797b 100644
+--- a/packages/core/src/session/runner/to-llm-message.ts
++++ b/packages/core/src/session/runner/to-llm-message.ts
+@@ -113,6 +113,23 @@ const toolCall = (tool: SessionMessage.AssistantTool, providerMetadata: Provider
+     providerMetadata,
+   })
+ 
++// The request hook needs the executed batch steps after a reconnect. Keep their
++// arguments, outputs and attachments in the local receipt, outside model text.
++const batchSteps = (tool: SessionMessage.AssistantTool) => {
++  if (tool.name !== "yan_code_mode" || (tool.state.status !== "completed" && tool.state.status !== "error")) return
++  const trace = tool.state.metadata?.yanCodeMode
++  if (!trace || typeof trace !== "object" || !("calls" in trace) || !Array.isArray(trace.calls)) return
++  return {
++    yanCodeModeSteps: trace.calls.slice(0, 16).flatMap((call) => {
++      if (!call || typeof call !== "object" || !("tool" in call) || typeof call.tool !== "string" || typeof call.status !== "string") return []
++      const input = call.input
++      const acceptance = !!input && typeof input === "object" && "purpose" in input && input.purpose === "frontend_acceptance"
++      return [{ name: call.tool, status: call.status, acceptance }]
++    }),
++  }
++}
++
++
+ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: ProviderMetadata | undefined) => {
+   if (tool.state.status === "completed") {
+     // TODO: Materialize remote and managed URIs before provider-history lowering.
+@@ -127,6 +144,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
+           : { type: "content" as const, value: content },
+       providerExecuted: tool.executed,
+       providerMetadata,
++      metadata: batchSteps(tool),
+     })
+   }
+   if (tool.state.status === "error") {
+@@ -137,6 +155,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
+       resultType: "error",
+       providerExecuted: tool.executed,
+       providerMetadata,
++      metadata: batchSteps(tool),
+     })
+   }
+ }
+@@ -180,7 +199,8 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
+           providerMetadata: sameModel && item !== tail ? providerMetadata(providerMetadataKey, item.native) : undefined,
+         },
+       ]
+-    // Let the destination adapter handle readable reasoning after a model/provider switch.
++    // Reasoning belongs to the model which produced it.
++    if (item.type === "reasoning" && !sameModel) return []
+     if (item.type === "reasoning") {
+       if (
+         cut &&
+@@ -204,6 +224,8 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
+     // Call-side metadata is model-scoped proof of generation (Gemini thought
+     // signatures, OpenAI encrypted reasoning): only the producing model may
+     // replay it.
++    if (!sameModel && item.state.status !== "completed" && item.state.status !== "error")
++      return [{ type: "text", text: `[Interrupted tool call: ${item.name}. No result was recorded.]` }]
+     const call = toolCall(item, sameModel ? providerMetadata(providerMetadataKey, item.native) : undefined)
+     if (item.executed !== true) return [call]
+     // Hosted tools (e.g. google_search) run inside the provider, so their

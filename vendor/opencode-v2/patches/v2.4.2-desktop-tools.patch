@@ -1,0 +1,85 @@
+diff --git a/packages/core/src/plugin/host.ts b/packages/core/src/plugin/host.ts
+index 6ee5e52..6716b39 100644
+--- a/packages/core/src/plugin/host.ts
++++ b/packages/core/src/plugin/host.ts
+@@ -31,6 +31,7 @@ import { Rpc } from "../rpc.js"
+ import { AbsolutePath, type DeepMutable } from "../schema.js"
+ import { Skill } from "../skill.js"
+ import { Tool } from "../tool.js"
++import { McpTool } from "../tool/mcp.js"
+ import { Workspace } from "../workspace.js"
+ import { Vcs } from "../vcs.js"
+ import { WebSearch } from "../websearch.js"
+@@ -439,6 +440,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
+         }),
+     },
+     mcp: {
++      toolNames: (server) =>
++        mcp.tools().pipe(Effect.map((tools) =>
++          tools.filter((tool) => tool.server === server).map((tool) => McpTool.name(server, tool.name)),
++        )),
+       list: (input) => {
+         const ref = locationRef(input)
+         if (ref && !isCurrentLocation(ref))
+diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
+index cd181b6..53829a3 100644
+--- a/packages/core/src/tool/mcp.ts
++++ b/packages/core/src/tool/mcp.ts
+@@ -54,7 +54,7 @@ export const layer = Layer.effect(
+             for (const tool of discovered) {
+               editor.add({
+                 name: tool.name,
+-                options: { namespace: namespace(tool.server), codemode: tool.codemode !== false },
++                options: { namespace: namespace(tool.server), mcpServer: tool.server, codemode: tool.codemode !== false },
+                 description: tool.description ?? "",
+                 input: tool.inputSchema as JsonSchema.JsonSchema,
+                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
+diff --git a/packages/plugin/src/effect/mcp.ts b/packages/plugin/src/effect/mcp.ts
+index 9e92068..828078b 100644
+--- a/packages/plugin/src/effect/mcp.ts
++++ b/packages/plugin/src/effect/mcp.ts
+@@ -12,6 +12,8 @@ export interface MCPEditor {
+ }
+ 
+ export interface MCPDomain extends Pick<McpApi<unknown>, "list"> {
++  /** Names from this location's live tools/list, before registry transforms. */
++  readonly toolNames: (server: string) => Effect.Effect<readonly string[]>
+   readonly transform: Transform<MCPEditor>
+   readonly reload: () => Effect.Effect<void>
+ }
+diff --git a/packages/plugin/src/promise/adapter.ts b/packages/plugin/src/promise/adapter.ts
+index 4a16d2b..34f2fdf 100644
+--- a/packages/plugin/src/promise/adapter.ts
++++ b/packages/plugin/src/promise/adapter.ts
+@@ -528,6 +528,7 @@ export function fromPromise(plugin: Plugin) {
+             },
+           },
+           mcp: {
++            toolNames: (server) => run(host.mcp.toolNames(server)),
+             list: adaptApiMethod(McpEndpoints["mcp.list"], host.mcp.list),
+             transform: transform(host.mcp),
+             reload: () => run(host.mcp.reload()),
+diff --git a/packages/plugin/src/promise/mcp.ts b/packages/plugin/src/promise/mcp.ts
+index 1731ae1..b4a98b9 100644
+--- a/packages/plugin/src/promise/mcp.ts
++++ b/packages/plugin/src/promise/mcp.ts
+@@ -12,6 +12,7 @@ export interface MCPEditor {
+ }
+ 
+ export interface MCPDomain extends Pick<McpApi, "list"> {
++  readonly toolNames: (server: string) => Promise<readonly string[]>
+   readonly transform: Transform<MCPEditor>
+   readonly reload: () => Promise<void>
+ }
+diff --git a/packages/schema/src/tool.ts b/packages/schema/src/tool.ts
+index 882f4e7..d8cd828 100644
+--- a/packages/schema/src/tool.ts
++++ b/packages/schema/src/tool.ts
+@@ -60,6 +60,7 @@ export interface Options<
+   CMInput extends ValueSchema<any> = ValueSchema<any>,
+   CMOutput extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+ > {
++  readonly mcpServer?: string
+   readonly namespace?: string
+   readonly permission?: string
+   readonly codemode?:

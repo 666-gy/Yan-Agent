@@ -14,7 +14,7 @@ async function until(check, message) {
   assert.ok(await check(), message);
 }
 
-test('nine builtins prewarm without processes; explicit connection, session isolation and idle reconnect use native tools', { timeout: 45000 }, async t => {
+test('builtins prewarm without processes; explicit connection, session isolation and idle reconnect use native tools', { timeout: 45000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-demand-mcp-'));
   const appRoot = path.resolve(__dirname, '..');
   const marker = path.join(root, 'processes.jsonl');
@@ -44,7 +44,7 @@ test('nine builtins prewarm without processes; explicit connection, session isol
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     release?.(); await adapter.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
   });
   const options = { providerId: 'fixture', modelId: 'fixture', apiKey: 'local', dsml: false, accessMode: 'full',
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
@@ -61,14 +61,14 @@ test('nine builtins prewarm without processes; explicit connection, session isol
   const warmed = await adapter.prewarm(config, root);
   assert.ok(warmed.pid);
   const status = () => adapter.client.mcp.list({ location: { directory: root } });
-  await until(async () => (await status()).data.filter(server => server.status.status === 'disabled').length === 10,
-    'all ten registered servers must remain disabled during prewarm');
+  await until(async () => (await status()).data.filter(server => server.status.status === 'disabled').length === Object.keys(capabilities).length,
+    'all registered servers must remain disabled during prewarm');
   await delay(700);
   assert.deepEqual(processes(), [], 'quiet prewarm must spawn zero builtin MCP children');
   const hello = await adapter.run({ ...request, runId: 'hello', prompt: 'What can you do?' });
   assert.equal(hello.status, 'done', hello.error);
   const initial = bodies[0].body.tools.map(tool => tool.function.name);
-  assert.equal(initial.filter(name => /^yan_.*_connect$/.test(name)).length, 10);
+  assert.equal(initial.filter(name => /^yan_.*_connect$/.test(name)).length, Object.keys(capabilities).length);
   assert.equal(initial.includes('yan_plugin_list_plugins'), false);
   assert.deepEqual(processes(), []);
 
@@ -112,13 +112,27 @@ test('nine builtins prewarm without processes; explicit connection, session isol
   phase = 'use'; step = 0;
   const customOffset = bodies.length;
   const custom = await adapter.run({ ...request, runId: 'demand', customAgent: {
-    id: 'custom-probe', name: 'Plugin reader', tools: ['yan_plugin_list_plugins'], systemPrompt: 'List installed plugins.'
+    id: 'custom-probe', name: 'Plugin reader', tools: ['opencode.yan_plugin.list_plugins'], systemPrompt: 'List installed plugins.'
   } }, emit);
   assert.equal(custom.status, 'done', custom.error);
   assert.deepEqual(bodies[customOffset].body.tools.map(tool => tool.function.name), ['yan_plugin_connect']);
   assert.deepEqual(bodies[customOffset + 1].body.tools.map(tool => tool.function.name).sort(),
     ['yan_plugin_connect', 'yan_plugin_list_plugins']);
   assert.equal(processes().length, 2, 'a new permitted native session reuses the connection without another child');
+  phase = 'hello'; step = 0;
+  const unrestrictedSelection = await adapter.run({ ...request, runId: 'custom-session', agentPreset: 'custom-session', customAgent: {
+    id: 'custom-session', name: 'Session tools', systemPrompt: 'Hello.', tools: [
+      'bash', 'opencode.yan_session_intelligent_ui_creator', 'opencode.yan_session_delegate_external_task',
+      'opencode.yan_skills_create_agent', 'spawn_agent', 'workflow_plan'
+    ]
+  } }, emit);
+  assert.equal(unrestrictedSelection.status, 'done', unrestrictedSelection.error);
+  const selectedCatalog = bodies.at(-1).body.tools.map(tool => tool.function.name);
+  for (const name of ['bash', 'yan_session_connect', 'yan_skills_connect', 'spawn_agent', 'workflow_plan']) {
+    assert.ok(selectedCatalog.includes(name), `missing selected tool ${name}: ${selectedCatalog}`);
+  }
+  assert.equal(selectedCatalog.includes('yan_web_connect'), false);
+  assert.equal(selectedCatalog.includes('read'), false);
   console.log(JSON.stringify({ coldBuiltinProcesses: 0, initialCapabilityTools: 10, connectedBuiltinProcesses: 1,
     idleChildReleased: true, warmKernelReused: true, reconnected: true }));
 });

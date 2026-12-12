@@ -14,8 +14,6 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Yan Agent 安装")]
 [assembly: AssemblyProduct("Yan Agent")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
 
 internal sealed class SetupUI {
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetPrivateProfileString(string section, string key, string fallback, StringBuilder value, uint size, string file);
@@ -30,6 +28,12 @@ internal sealed class SetupUI {
   string selectedDirectory;
   T Find<T>(string name) where T : class { return window.FindName(name) as T; }
   string Read(string key, string fallback) { var b = new StringBuilder(4096); GetPrivateProfileString("Setup", key, fallback, b, 4096, ini); return b.ToString(); }
+  internal static string ReadInitialDirectory(string stateFile) {
+    var value = new StringBuilder(4096);
+    GetPrivateProfileString("Setup", "InstallDir", "", value, 4096, stateFile);
+    if (String.IsNullOrWhiteSpace(value.ToString())) throw new IOException("无法读取安装程序确定的安装目录，请关闭后重新运行安装包。");
+    return value.ToString();
+  }
   void Write(string key, string value) { if (!WritePrivateProfileString("Setup", key, value, ini)) throw new IOException("无法写入安装状态。"); }
   SetupUI(string stateFile, bool isPreview) { ini = Path.GetFullPath(stateFile); preview = isPreview; }
 
@@ -49,8 +53,8 @@ internal sealed class SetupUI {
     using (var stream = assembly.GetManifestResourceStream("logo.png")) { logo.BeginInit(); logo.CacheOption = BitmapCacheOption.OnLoad; logo.StreamSource = stream; logo.EndInit(); logo.Freeze(); }
     Find<Image>("Logo").Source = logo;
     window.Icon = logo;
-    Find<TextBlock>("Version").Text = "v1.8.0 Beta3-RC1";
-    Find<TextBox>("InstallDirectory").Text = Read("InstallDir", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Yan Agent"));
+    Find<TextBlock>("Version").Text = SetupVersion.Display;
+    Find<TextBox>("InstallDirectory").Text = ReadInitialDirectory(ini);
     Find<CheckBox>("AddToPath").IsChecked = Read("AddToPath", "1") == "1";
     Find<Grid>("TitleArea").MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) { if (e.OriginalSource is Button) return; try { window.DragMove(); } catch (InvalidOperationException) {} };
     Find<Button>("Minimize").Click += delegate { window.WindowState = WindowState.Minimized; };

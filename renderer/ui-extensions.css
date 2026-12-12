@@ -1,0 +1,119 @@
+/* Runtime UI extensions — host shell.
+   Extensions own their inner markup; these classes keep the shell consistent
+   with the existing rail/popover language (tokens come from styles.css). */
+
+.ui-ext-panel {
+  position: fixed;
+  z-index: 90;
+  min-width: 232px;
+  max-width: 320px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--border, #2e2e2e);
+  border-radius: var(--r-lg, 14px);
+  background: var(--bg-elev, #212121);
+  box-shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.72), 0 4px 14px rgba(0, 0, 0, 0.42);
+  color: var(--text, #ececec);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ui-ext-panel[hidden] { display: none; }
+
+.ui-ext-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ui-ext-panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-dim, #a8a8a8);
+}
+
+.ui-ext-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint, #6f6f6f);
+  cursor: pointer;
+}
+
+.ui-ext-close:hover {
+  background: var(--bg-hover, #2c2c2c);
+  color: var(--text, #ececec);
+}
+
+.ui-ext-label {
+  font-size: 12px;
+  color: var(--text-dim, #a8a8a8);
+}
+
+.ui-ext-value {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text, #ececec);
+  margin: 2px 0 10px;
+}
+
+.ui-ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ui-ext-hint {
+  margin-top: 8px;
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--text-faint, #6f6f6f);
+}
+
+.ui-ext-hint.is-error { color: var(--danger, #e06c6c); }
+
+.ui-ext-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill, 999px);
+  background: var(--accent, #d97757);
+  color: #1a1a1a;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--fast, 120ms) var(--ease), transform var(--fast, 120ms) var(--ease);
+}
+
+.ui-ext-pill:hover { background: var(--accent-hover, #e08868); }
+.ui-ext-pill:active { transform: scale(0.985); }
+.ui-ext-pill:disabled { opacity: 0.55; cursor: default; }
+
+.ui-ext-pill.is-quiet {
+  background: transparent;
+  border-color: var(--border, #2e2e2e);
+  color: var(--text-dim, #a8a8a8);
+  font-weight: 500;
+}
+
+.ui-ext-pill.is-quiet:hover {
+  background: var(--bg-hover, #2c2c2c);
+  color: var(--text, #ececec);
+}

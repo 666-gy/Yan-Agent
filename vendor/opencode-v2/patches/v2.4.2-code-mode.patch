@@ -1,0 +1,392 @@
+diff --git a/packages/ai/src/schema/messages.ts b/packages/ai/src/schema/messages.ts
+index a2028ae..da17be7 100644
+--- a/packages/ai/src/schema/messages.ts
++++ b/packages/ai/src/schema/messages.ts
+@@ -160,6 +160,7 @@ export const ToolResultPart = withStatics(
+     name: Schema.String,
+     namespace: Schema.optional(Schema.String),
+     result: ToolResultValue,
++    metadata: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+     providerExecuted: Schema.optional(Schema.Boolean),
+     cache: Schema.optional(CacheHint),
+     providerMetadata: Schema.optional(ProviderMetadata),
+@@ -176,6 +177,7 @@ export const ToolResultPart = withStatics(
+       name: input.name,
+       namespace: input.namespace,
+       result: ToolResultValue.make(input.result, input.resultType),
++      ...(input.metadata ? { metadata: input.metadata } : {}),
+       providerExecuted: input.providerExecuted,
+       cache: input.cache,
+       providerMetadata: input.providerMetadata,
+diff --git a/packages/core/src/codemode/session-results.ts b/packages/core/src/codemode/session-results.ts
+new file mode 100644
+index 0000000..52f2f3b
+--- /dev/null
++++ b/packages/core/src/codemode/session-results.ts
+@@ -0,0 +1,80 @@
++import { sql } from "drizzle-orm"
++import { Effect } from "effect"
++import type { Database } from "../database/database.js"
++
++const sessionBudget = 64 * 1024 * 1024
++const table = `CREATE TABLE IF NOT EXISTS yan_code_result (
++  session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
++  name TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL,
++  PRIMARY KEY (session_id, name)
++) WITHOUT ROWID`
++
++function resultName(key: unknown) {
++  if (typeof key !== "string" || !key.trim() || key.length > 128 || key.includes("\0"))
++    throw new Error("Result keys must be nonempty strings of up to 128 characters.")
++  return key
++}
++
++function encode(value: unknown) {
++  return JSON.stringify(value, function (key, item) {
++    const raw = this[key]
++    if (raw === null || typeof raw === "boolean" || typeof raw === "string" || Number.isFinite(raw)) return item
++    if (typeof raw === "object" && (Array.isArray(raw) || Object.getPrototypeOf(raw) === null || Object.getPrototypeOf(raw) === Object.prototype)) return item
++    throw new Error("saveResult accepts JSON values only.")
++  })
++}
++
++export function sessionResults(db: Database.Interface["db"], sessionID: string, signal: AbortSignal) {
++  let ready: Promise<unknown> | undefined
++  async function query<A>(statement: Effect.Effect<A, unknown>) {
++    try {
++      ready ??= Effect.runPromise(db.run(table), { signal })
++      await ready
++      return await Effect.runPromise(statement, { signal })
++    } catch {
++      signal.throwIfAborted()
++      // Driver errors can include bound parameters, including the entire value.
++      throw new Error("Code-Mode session result storage is unavailable.")
++    }
++  }
++  async function save(key: unknown, value: unknown, immutable: boolean) {
++    const name = immutable ? "\0" + resultName(key) : resultName(key)
++    const json = encode(value)
++    const bytes = Buffer.byteLength(json) + Buffer.byteLength(name)
++    if (bytes > sessionBudget) throw new Error("Saved results exceed the 64 MiB session budget.")
++    // Keep the capacity check and replacement in one SQLite write statement.
++    const row = await query(db.get<{ name: string }>(sql`
++      INSERT INTO yan_code_result(session_id, name, value, bytes)
++      SELECT ${sessionID}, ${name}, ${json}, ${bytes}
++      WHERE (SELECT coalesce(sum(bytes), 0) FROM yan_code_result
++        WHERE session_id = ${sessionID} AND name <> ${name}) <= ${sessionBudget - bytes}
++      ON CONFLICT(session_id, name) DO UPDATE SET value = excluded.value, bytes = excluded.bytes WHERE ${!immutable ? 1 : 0}
++      RETURNING name`))
++    if (row) return true
++    if (immutable && await query(db.get(sql`SELECT 1 FROM yan_code_result WHERE session_id = ${sessionID} AND name = ${name}`))) return false
++    throw new Error("Saved results exceed the 64 MiB session budget.")
++  }
++  async function load(key: unknown, internal: boolean) {
++    const name = (internal ? "\0" : "") + resultName(key)
++    const found = await query(db.get<{ value: string }>(sql`
++      SELECT value FROM yan_code_result WHERE session_id = ${sessionID} AND name = ${name}`))
++    if (!found) throw new Error("No saved result with that key in this session.")
++    return JSON.parse(found.value)
++  }
++  return {
++    storeReceipt: (key: string, value: unknown) => save(key, value, true),
++    loadReceipt: (key: string) => load(key, true),
++    globals: {
++      async saveResult(key: unknown, value: unknown) {
++        const name = resultName(key)
++        await save(name, value, false)
++        return name
++      },
++      loadResult: (key: unknown) => load(key, false),
++      async loadReceipt(key: unknown) {
++        if (typeof key !== "string" || !key.startsWith("receipt:")) throw new Error("Expected a tool receipt key.")
++        return load(key, true)
++      },
++    },
++  }
++}
+diff --git a/packages/core/src/codemode/tool.ts b/packages/core/src/codemode/tool.ts
+index 2441514..fcb1015 100644
+--- a/packages/core/src/codemode/tool.ts
++++ b/packages/core/src/codemode/tool.ts
+@@ -13,7 +13,12 @@ import type {
+ } from "@opencode/schema/tool"
+ import { Identifier } from "@opencode/schema/identifier"
+ import { CallID } from "@opencode/schema/tool"
+-import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
++import { createHash } from "node:crypto"
++import type { Database } from "../database/database.js"
++import { sessionResults } from "./session-results.js"
++import { Tool as NativeTool } from "@opencode/schema/tool"
++import type { Extension } from "@opencode/codemode"
++import { Cause, Exit, Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
+ import { toSessionError } from "../session/to-session-error.js"
+ import { definition, normalizedName } from "../tool/runtime.js"
+ import { FileAccess } from "../file-access.js"
+@@ -21,6 +26,7 @@ import { FileMutation } from "../file-mutation.js"
+ import { FileWrite } from "../file-write.js"
+ import { Location } from "../location.js"
+ import { Permission } from "../permission.js"
++import { QuestionTool } from "../tool/plugin/question.js"
+ import { PositiveInt } from "../schema.js"
+ import { CodeModeApi } from "./api.js"
+ import { CodeModeBun } from "./bun.js"
+@@ -153,6 +159,160 @@ export const FullInput = Schema.Struct({
+   }),
+ })
+ 
++export const batchName = "yan_code_mode"
++export const batchDefinition: ToolDefinition = {
++  type: "tool",
++  name: batchName,
++  description: "Run a short confined JavaScript program over tools already available in this request. Use tools.<exact_tool_name>(arguments), await each dependent action, and return the evidence needed next. Use Promise.all for independent actions. Tools can return structured values or text; images are forwarded by default. To choose visual evidence, await imageRefs() after capture and await selectImages([ref]) before returning. Use [] to defer all images and return their refs for a later script. Large patch or repeated connection results may be returned as a receipt; await loadReceipt(receipt) to inspect the original. To reuse JSON or text in later scripts in this session, await saveResult(key, value) and return the key and relevant findings. await loadResult(key) reads the latest saved value; saving to the same key replaces it. Stop when the next action needs model judgment. Prefer ordinary direct calls for a single action and native parallel calls when the inputs are already known. Use search({query}) to discover available tools. For connected MCP tools use their exact discovered names. Filesystem and network access go through authorized tools.",
++  inputSchema: { type: "object", properties: { code: { type: "string", minLength: 1, maxLength: 32768 } }, required: ["code"], additionalProperties: false },
++}
++
++function evidenceKey(kind: "receipt" | "image", source: string) {
++  return kind + ":" + createHash("sha256").update(source).digest("hex")
++}
++
++// Keep the inspection log separate from model-facing content. Binary files
++// travel as native content parts; their bytes do not belong in the JSON trace.
++function traceValue(value: unknown, limit = 16384): Schema.Json {
++  const json = JSON.stringify(value ?? null, function (key, item) {
++    if (typeof item === "string" && (/^data:[^,]*;base64,/i.test(item)
++      || ((key === "content" || key === "data") && this.encoding === "base64"))) return "[binary attachment]"
++    return item
++  })
++  if (json.length <= limit) return JSON.parse(json)
++  return { truncated: true, preview: json.slice(0, limit), length: json.length }
++}
++
++export const runBatch = Effect.fn("Yan.CodeMode")(function* (
++  input: unknown,
++  context: ToolContext,
++  db: Database.Interface["db"],
++  visible: ReadonlyMap<string, ToolDefinition>,
++  registered: ReadonlyMap<string, Info>,
++  permission: Permission.Interface,
++  dispatch: (name: string, args: unknown, child: ToolContext, prepared: (actual: string, args: unknown) => Effect.Effect<void>) => Effect.Effect<Result, Error>,
++) {
++  const code = (input as { code?: unknown } | null)?.code
++  if (typeof code !== "string" || !code.trim() || code.length > 32768)
++    return yield* new NativeTool.Error({ message: "Code-Mode needs 1 to 32768 characters of JavaScript." })
++  const calls: Array<Record<string, Schema.Json>> = []
++  const attachments: Content[][] = []
++  const signal = yield* Effect.abortSignal
++  const saved = sessionResults(db, context.sessionID, signal)
++  const receipts = new Map<string, Schema.Json>()
++  let selectedImages: Content[] | undefined
++  const imageTools = { name: "batch-images", globals: {
++    async imageRefs() {
++      const refs = []
++      for (const [index, parts] of attachments.entries()) {
++        for (const file of parts ?? []) {
++          if (file.type !== "file" || !file.mime.startsWith("image/")) continue
++          const ref = evidenceKey("image", JSON.stringify(file))
++          await saved.storeReceipt(ref, file)
++          refs.push({ ref, call: index + 1, tool: calls[index].tool, mime: file.mime })
++        }
++      }
++      return refs
++    },
++    async selectImages(refs: unknown) {
++      if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string" || !/^image:[0-9a-f]{64}$/.test(ref)))
++        throw new globalThis.Error("selectImages expects an array of image reference strings.")
++      selectedImages = await Promise.all([...new Set(refs)].map(ref => saved.loadReceipt(ref)))
++      return selectedImages.length
++    },
++  } }
++  const lock = Semaphore.makeUnsafe(1)
++  const metadata = () => ({ yanCodeMode: { calls: calls.map((call) => ({ ...call })) } })
++  const publish = () => lock.withPermit(Effect.suspend(() => context.progress(metadata())))
++  const tools = new Map<string, Info>()
++  for (const [alias, spec] of visible) {
++    const registration = registered.get(spec.name)
++    if (!registration || spec.name === batchName || spec.name === "execute") continue
++    tools.set(alias, { ...registration, name: alias, options: { ...registration.options, namespace: undefined, codemode: false } })
++  }
++  let declined: unknown
++  const invoke = (name: string, _tool: Info, args: unknown, child: ToolContext) =>
++    Effect.gen(function* () {
++      const spec = visible.get(name)!
++      if (declined) return yield* Effect.die(declined)
++      const index = calls.length
++      const id = child.id
++      const call: Record<string, Schema.Json> = { id, name, tool: spec.name, input: traceValue(args), status: "running", startedAt: Date.now() }
++      calls.push(call)
++      const result = yield* dispatch(name, args, child, (actual, input) => {
++        call.tool = actual
++        // Session bridge claims compare the exact prepared fields, including the host-injected task id.
++        call.input = traceValue(input, actual.startsWith("yan_session_") ? 262144 : 32768)
++        return publish()
++      }).pipe(
++        Effect.onExit((exit) => {
++          call.endedAt = Date.now()
++          if (Exit.isFailure(exit)) {
++            // Promise plugin wrappers carry a declined permission inside Tool.Error.error.
++            // Preserve that signal even if a program catches the leaf exception.
++            declined ??= exit.cause.reasons.map(reason => Cause.isDieReason(reason) ? reason.defect :
++              Cause.isFailReason(reason) && reason.error instanceof NativeTool.Error ? reason.error.error : undefined)
++              .find(error => error instanceof Permission.DeclinedError || error instanceof QuestionTool.CancelledError)
++            call.status = Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "error"
++            const error = Cause.squash(exit.cause)
++            call.error = traceValue(error instanceof globalThis.Error ? error.message : String(error))
++            return publish()
++          }
++          return Effect.void
++        }),
++      )
++      const content = typeof result.content === "string" ? [{ type: "text" as const, text: result.content }] : result.content ?? []
++      const files = content.filter((part) => part.type === "file")
++      attachments[index] = files
++      const text = content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")
++      const patch = call.tool === "patch" || call.tool === "apply_patch"
++      const value = patch && Array.isArray(result.metadata?.files)
++        ? { files: result.metadata.files } : result.output !== undefined ? result.output : text || null
++      call.status = "completed"
++      call.output = traceValue(value)
++      if (text && text !== value) call.text = traceValue(text)
++      if (files.length) call.files = files.map((file) => ({ mime: file.mime, ...(file.name ? { name: file.name } : {}) }))
++      if (result.metadata) call.metadata = traceValue(result.metadata, 8192)
++      const connect = typeof call.tool === "string" && /^yan_\w+_connect$/.test(call.tool)
++      if (patch || connect) {
++        const encoded = JSON.stringify(value)
++        if (Buffer.byteLength(encoded) >= 1024) {
++          const ref = evidenceKey("receipt", JSON.stringify([call.tool, value]))
++          const stored = yield* Effect.tryPromise(() => saved.storeReceipt(ref, value)).pipe(Effect.option)
++          // Storage exhaustion must not turn a completed mutation into a failure.
++          if (stored._tag === "Some" && (patch || !stored.value)) {
++            receipts.set(encoded, { tool: call.tool, receipt: ref,
++              summary: patch ? text.slice(0, 1024) || "Patch applied." : "Connected. Tool catalog matches the saved receipt." })
++          }
++        }
++      }
++      yield* publish()
++      return { ...result, output: value }
++    })
++  function project(value: Schema.Json): Schema.Json {
++    const receipt = receipts.get(JSON.stringify(value))
++    if (receipt) return receipt
++    if (Array.isArray(value)) return value.map(project)
++    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, project(item)]))
++    return value
++  }
++
++  // Run the upstream executor over exactly the definitions admitted for this request.
++  // The session extension replaces network/file globals, preserving Yan's tool permissions.
++  const native = create({ tools, definitions: visible }, invoke, permission, undefined, undefined, {
++    extensions: [{ name: "yan-results", globals: saved.globals }, imageTools],
++    project: (value) => receipts.size ? project(value) : value,
++  })
++  const result = yield* native.execute({ code }, { ...context, progress: () => Effect.void }).pipe(Effect.scoped)
++  if (declined) return yield* Effect.die(declined)
++  if (result.output.error) return yield* new NativeTool.Error({ message: result.output.output, metadata: metadata() })
++  const files = attachments.flat()
++  const forwarded = selectedImages === undefined ? files : [...files.filter(file => file.type !== "file" || !file.mime.startsWith("image/")), ...selectedImages]
++  const output = Buffer.from(result.output.output || "(no output)")
++  const bounded = output.length > 32768 ? output.subarray(0, 32700).toString("utf8") + "\n[Code Mode output truncated]" : output.toString("utf8")
++  return { content: [{ type: "text" as const, text: bounded }, ...forwarded], metadata: metadata() }
++})
++
+ export const create = (
+   inventory: Inventory,
+   executeTool: (name: string, tool: Info, input: unknown, context: ToolContext) => Effect.Effect<Result, Error>,
+@@ -161,6 +321,7 @@ export const create = (
+   services?: Context.Context<Services>,
+   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
+   api?: Context.Context<Api>,
++  host?: { extensions: ReadonlyArray<Extension.Extension>, project: (value: Schema.Json) => Schema.Json },
+ ) => {
+   return {
+     name: "execute",
+@@ -203,9 +364,12 @@ export const create = (
+         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
+         // or stopped one keeps them too, since they really changed.
+         const diffs = CodeModeDiffs.make(record(() => {}))
+-        const result = yield* runtime(inventory)
+-          .execute(code, undefined, {
+-            extensions: runExtensions(services !== undefined),
++        const interpreter = host
++          ? CodeMode.make({ tools: inventoryTools(inventory), extensions: host.extensions, hooks: runHooks,
++              limits: { timeoutMs: 120000, maxToolCalls: 16 } })
++          : runtime(inventory)
++        const result = yield* interpreter.execute(code, undefined, {
++            extensions: host?.extensions ?? runExtensions(services !== undefined),
+           })
+           .pipe(
+             Effect.provideService(Run, {
+@@ -251,7 +415,7 @@ export const create = (
+         const collected = (yield* Ref.get(files))
+           .toSorted((left, right) => left.index - right.index)
+           .flatMap((item) => item.files)
+-        const output = formatResult(result)
++        const output = formatResult(host && result.ok ? { ...result, value: host.project(result.value) } : result)
+         const value: typeof ExecuteOutput.Type = {
+           output,
+           toolCalls,
+diff --git a/packages/core/src/tool.ts b/packages/core/src/tool.ts
+index 9e1b3e8..024c0c2 100644
+--- a/packages/core/src/tool.ts
++++ b/packages/core/src/tool.ts
+@@ -13,6 +13,7 @@ import { CodeModeCatalog } from "./codemode/catalog.js"
+ import { CodeModeJob } from "./codemode/job.js"
+ import { CodeModeTool } from "./codemode/tool.js"
+ import { Flag } from "./flag.js"
++import { Database } from "./database/database.js"
+ import { Image } from "./image.js"
+ import { Permission } from "./permission.js"
+ import { PermissionPolicy } from "./permission/policy.js"
+@@ -123,6 +124,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/To
+ const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
++    const { db } = yield* Database.Service
+     const hooks = yield* PluginHooks.Service
+     const image = yield* Image.Service
+     const permission = yield* Permission.Service
+@@ -311,6 +313,8 @@ const layer = Layer.effect(
+         Effect.gen(function* () {
+           const policy = input ?? PermissionPolicy.empty
+           // Without Code Mode its tools would be unreachable, so expose them as direct tools instead.
++          const batchRule = PermissionPolicy.evaluate(policy, CodeModeTool.batchName, "*")
++          const batchEnabled = batchRule.action === CodeModeTool.batchName && batchRule.effect === "allow"
+           const codeModeEnabled = codeModeAvailable(policy)
+           const full = codeModeEnabled && options?.services !== undefined && (yield* flags.enabled("full_codemode"))
+           const data = state.get()
+@@ -376,6 +380,7 @@ const layer = Layer.effect(
+                 .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+                 .map(([name]) => data.definitions.get(name)!),
+               ...(codemode ? [codemode.definition] : []),
++              ...(batchEnabled ? [CodeModeTool.batchDefinition] : []),
+             ],
+             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
+               const context: Tool.Context = {
+@@ -394,6 +399,19 @@ const layer = Layer.effect(
+               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
+                 return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+               const name = requested?.name ?? event.tool
++              if (batchEnabled && requested?.name === CodeModeTool.batchName && input.definitions) {
++                const visible = input.definitions
++                return yield* CodeModeTool.runBatch(event.input, context, db, visible, direct, permission,
++                  (alias, args, child, prepared) => Effect.gen(function* () {
++                    const registration = direct.get(visible.get(alias)?.name ?? "")
++                    const event = yield* beforeExecute(alias, registration, args, child)
++                    const actual = visible.get(event.tool)?.name
++                    const tool = actual && direct.get(actual)
++                    if (!tool || !actual) return yield* new Tool.Error({ message: `Tool unavailable in this request: ${event.tool}` })
++                    yield* prepared(actual, event.input)
++                    return yield* executeTool(tool, actual, event.input, child)
++                  })).pipe(Effect.scoped)
++              }
+               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
+               // a plugin, runs as a Code Mode call when the request offered execute.
+               const found =
+@@ -565,7 +583,7 @@ function namespaceError(name: string) {
+ export const node = makeLocationNode({
+   service: Service,
+   layer,
+-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
++  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Database.node],
+ })
+ 
+ // Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.

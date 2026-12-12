@@ -15,7 +15,15 @@
     }
   ],
   "resources": [],
-  "mcpServers": [],
+  "mcpServers": [
+    {
+      "id": "officecli",
+      "type": "local",
+      "command": "$node",
+      "args": ["${pluginRoot}/scripts/officecli-runner.js", "mcp"],
+      "cwd": "${workspace}"
+    }
+  ],
   "configuration": {},
   "environment": [],
   "requiredCommands": [

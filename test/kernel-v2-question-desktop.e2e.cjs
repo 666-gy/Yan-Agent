@@ -15,7 +15,7 @@ const server = http.createServer(async (req, res) => {
   const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
   if (body.tools?.length && !asked) {
     asked = true;
-    send({ role: 'assistant', tool_calls: [{ index: 0, id: 'question_call', type: 'function', function: { name: 'question', arguments: JSON.stringify({ questions: [{ header: 'Choice', question: 'Continue?', options: [{ label: 'Yes', description: 'Continue execution' }] }] }) } }] });
+    send({ role: 'assistant', tool_calls: [{ index: 0, id: 'question_call', type: 'function', function: { name: 'question', arguments: JSON.stringify({ questions: [{ header: '标题', question: '封面上要写哪句话？', options: [] }] }) } }] });
     send({}, 'tool_calls');
   } else { send({ role: 'assistant', content: 'DESKTOP_QUESTION_RESUMED' }); send({}, 'stop'); }
   res.end('data: [DONE]\n\n');
@@ -42,19 +42,20 @@ const server = http.createServer(async (req, res) => {
     }, { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, workspace: root });
     await page.locator('#composerInput').fill('Ask a question, then continue with my answer.');
     await page.locator('#sendBtn').click();
-    await page.locator('#agentPermissionPanel[data-mode="permission"]:not(.hidden)').waitFor({ timeout: 30000 });
-    await page.locator('#agentPermissionOnce').click();
     await page.locator('#agentPermissionPanel[data-mode="question"]:not(.hidden)').waitFor({ timeout: 30000 });
-    await page.locator('.agent-question-option').click();
+    assert.equal(await page.locator('.agent-question-option').count(), 0);
+    await page.locator('#agentQuestionCustomInput').fill('鲸鱼夜航，今晚出发');
+    await page.locator('#agentPermissionOnce').click();
     await page.locator('.question-answer-message').waitFor();
-    assert.match(await page.locator('.question-answer-message').innerText(), /Continue\?[\s\S]*Yes/);
+    assert.match(await page.locator('.question-answer-message').innerText(), /封面上要写哪句话？[\s\S]*鲸鱼夜航，今晚出发/);
     await page.waitForFunction(() => !!window.__questionComplete, { timeout: 30000 });
     const result = await page.evaluate(() => window.__questionComplete.result);
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.match(JSON.stringify(result), /DESKTOP_QUESTION_RESUMED/);
-    assert.ok(requests.some(body => body.messages?.some(item => item.role === 'tool' && JSON.stringify(item).includes('Yes'))));
+    assert.ok(requests.some(body => body.messages?.some(item => item.role === 'tool' && JSON.stringify(item).includes('鲸鱼夜航，今晚出发'))));
+    assert.ok(requests.some(body => body.messages?.some(item => item.role === 'system' && JSON.stringify(item).includes('options: []'))));
     assert.equal(await page.locator('.question-answer-message').count(), 1);
-    assert.equal(await page.locator('.question-completed-segment .agent-run-header').getAttribute('data-status'), 'done');
+    assert.match(await page.locator('#messages').innerText(), /DESKTOP_QUESTION_RESUMED/);
     console.log('PASS actual desktop question -> click answer -> next model step -> completion');
   } finally {
     await app?.close(); server.closeAllConnections(); await new Promise(r => server.close(r));

@@ -15,11 +15,14 @@
   <link rel="stylesheet" href="desktop-composer.css">
   <link rel="stylesheet" href="desktop-messages.css">
   <link rel="stylesheet" href="messages.css">
+  <link rel="stylesheet" href="../message-markdown.css">
   <link rel="stylesheet" href="desktop-workspace.css">
   <link rel="stylesheet" href="additions.css">
   <script defer src="vendor/lucide.min.js"></script>
   <script defer src="desktop-model-notice.js"></script>
   <script defer src="desktop-task-icons.js"></script>
+  <script defer src="../vendor/project-file-highlight.js"></script>
+  <script defer src="../message-code.js"></script>
   <script defer src="desktop-messages.js"></script>
   <script defer src="desktop-tool-ui.js"></script>
   <script defer src="desktop-folder-icons.js"></script>
@@ -55,11 +58,10 @@
       <div id="messageScrollTrack" class="message-scroll-track" hidden><div id="messageScrollThumb" class="message-scroll-thumb" role="scrollbar" tabindex="0" aria-label="会话滚动" aria-controls="taskMessages" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
     </div>
     <div class="new-task-welcome"><h2>我们要做什么？</h2></div>
-    <div id="newTaskWorkspace" class="new-task-workspace" aria-label="任务工作区"><div class="new-task-workspace-slot"><div id="taskBarFolderWrap" class="task-bar-folder-wrap">
-              <button id="taskBarFolder" class="task-bar-folder" type="button" title="选择工作区文件夹" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspaceChoiceMenu">
+    <div id="newTaskWorkspace" class="new-task-workspace" aria-label="任务工作区"><div class="new-task-workspace-slot"><div id="composerWorkspacePicker" class="task-bar-folder-wrap">
+              <button id="composerWorkspaceButton" class="task-bar-folder" type="button" title="选择工作区文件夹" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspaceChoiceMenu">
                 <svg class="task-bar-folder-glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                <svg class="task-bar-folder-open-glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
-                <span id="taskBarFolderName" class="task-bar-folder-name">选择工作区</span>
+                <span id="composerWorkspaceName" class="task-bar-folder-name">选择工作区</span>
               </button>
               <div id="workspaceChoiceMenu" class="workspace-choice-menu hidden" role="dialog" aria-label="工作区选项">
                 <div id="workspaceChoiceRecent" class="workspace-choice-recent" role="group" aria-label="最近工作区"></div>

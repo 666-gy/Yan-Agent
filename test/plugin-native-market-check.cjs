@@ -33,6 +33,8 @@ await page.locator('[data-plugin-open="YanPlugin-hello"]').waitFor();
 await page.locator('#pluginInstallBtn').click();
 await page.locator('#pluginInstallInput').fill('YanPlugin-hello');
 await page.locator('#pluginInstallConfirm').click();
+await page.locator('.plugin-install-result').filter({hasText:'YanPlugin-hello'}).click();
+await page.locator('#pluginInstallConfirm').click();
 await page.locator('#pluginInstallDialog').waitFor({state:'hidden',timeout:60000});
 await page.waitForFunction(()=>!!document.querySelector('[data-plugin-id="YanPlugin-hello"][data-plugin-action="remove"]'));
 console.log('PASS: published official market refresh, Hello card, install dialog and installed state');

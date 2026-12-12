@@ -8,11 +8,11 @@
 
 [中文](README.md) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.8.0-97cdcf)](https://github.com/ViaTumLab/Yan-Agent/releases)
+[![Version](https://img.shields.io/badge/version-2.0.0%20Beta2--RC3-97cdcf)](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D4)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Download for Windows](https://github.com/ViaTumLab/Yan-Agent/releases) · [Releases](https://github.com/ViaTumLab/Yan-Agent/releases) · [Issues](https://github.com/ViaTumLab/Yan-Agent/issues) · [Website](https://yanagent.top)
+[Download for Windows](https://github.com/666-gy/Yan-Agent/releases) · [Releases](https://github.com/666-gy/Yan-Agent/releases) · [Issues](https://github.com/666-gy/Yan-Agent/issues) · [Website](https://yanagent.top)
 
 </div>
 
@@ -20,9 +20,13 @@
 
 Yan Agent is an open-source Windows desktop AI agent. You bring the goal, the project and a model service; it reads files, traces problems, edits code, runs commands and verifies results inside the real workspace using browsers, tests and desktop tools.
 
-v1.8.0 moves the runtime to **Yan Kernel V2** and adds agent modes, nested sessions, dynamic workflow orchestration and scheduled tasks. Projects, conversations, subagents, browser, diffs and tool runs still revolve around one task: you can follow progress, add requirements and inspect deliverables at any time.
+**Yan Agent v2.0.0 Beta2-RC3** · [Browse this version](https://github.com/666-gy/Yan-Agent/tree/source-v2.0.0-beta.2-rc.3) · [Download source ZIP](https://github.com/666-gy/Yan-Agent/releases/download/v2.0.0-beta.2-rc.3/Yan.Agent.Source.v2.0.0.Beta2-RC3.zip) · [Installer and delta update](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)
 
-## What's new in v1.8.0
+The public repository was still on 1.8.0 when the RC3 installer was published. Both automatic `Source code` archives on that release contain older code. Use the ZIP above or the `source-v2.0.0-beta.2-rc.3` tag for RC3.
+
+Developer references: [Native media input and Persistent (Chinese)](docs/native-media-and-persistent.md) · [UI extension examples](examples/ui-extensions/README.md) · [Kernel and patches](vendor/opencode-v2/UPSTREAM.md)
+
+## Core features
 
 | Capability | Details |
 | --- | --- |
@@ -176,7 +180,7 @@ Model lists, tool calling, context length and media generation depend on the act
 
 Image viewing and editing support zoom, annotations, text and comments; voice input and read-aloud add options for input and reading. Chats can be renamed, pinned, archived, quoted and exported, and key artifacts open directly from links.
 
-v1.8.0 also brings a new system title bar, the capsule panel, a startup animation, a confetti easter egg, auto-archiving of inactive chats and clearer blue-dot notifications. Configure fonts, sizes, themes, wallpapers, sounds and notifications to suit long sessions. Memory can be toggled per conversation or managed in settings.
+Yan also includes a system title bar, the capsule panel, a startup animation, a confetti easter egg, auto-archiving of inactive chats and clearer blue-dot notifications. Configure fonts, sizes, themes, wallpapers, sounds and notifications to suit long sessions. Memory can be toggled per conversation or managed in settings.
 
 ### Leave the desk, keep managing tasks
 
@@ -184,7 +188,7 @@ Through the **LAN WebUI**, a phone or another device can follow and manage deskt
 
 ## Start with your first task
 
-1. **Install:** download the Windows x64 installer from [Releases](https://github.com/ViaTumLab/Yan-Agent/releases) and launch it.
+1. **Install:** download the Windows x64 installer from [Releases](https://github.com/666-gy/Yan-Agent/releases) and launch it.
 2. **Connect a model:** add endpoint, API key and protocol in model services, refresh and enable models.
 3. **Choose a workspace:** open a project folder, or start from Blank (Blank supports full disk writes, still governed by sandbox, permissions and approvals).
 4. **Pick an agent mode:** Standard for development, Daily for chat and media, Minimal when you want very little context.
@@ -198,12 +202,15 @@ Start with a narrowly scoped task such as "locate this error and add a regressio
 
 ### Run from source
 
-Windows x64, Node.js and npm:
+Windows x64, Git, Node.js, npm and .NET Framework 4.x:
 
 ```powershell
-git clone https://github.com/ViaTumLab/Yan-Agent.git
+git clone --branch source-v2.0.0-beta.2-rc.3 https://github.com/666-gy/Yan-Agent.git
 cd Yan-Agent
 npm ci
+npm run kernel:v2:install
+npm run build:desktop-bridge
+npm run build:cua-driver
 npm start
 ```
 
@@ -215,10 +222,15 @@ Use `npm run dev` for development mode. Some capabilities need runtime component
 | `npm run build:cua-driver` | Prepare the computer-use runtime. |
 | `npm run build:playwright` | Prepare the Playwright runtime. |
 | `npm test` | Run unit tests. |
-| `npm run build` | Build the Windows installer and run packaging checks. |
-| `npm run build:release` | Build installer and portable versions. |
+| `npm run test:smoke` | Run the core smoke tests. |
+| `npm run kernel:v2:check` | Verify runtime integrity and the process lifecycle. |
+| `npm run build:release` | Build and test the Windows NSIS installer and RC2 → RC3 delta. |
 
-Build output goes to `dist/`. Build scripts may download components and require matching system tools; end-to-end tests may depend on the desktop app, accounts and model services.
+The first kernel build fetches OpenCode v2.4.2, applies five patches and verifies Node.js 26.4.0 and the runtime files against a pinned manifest. See the [kernel build notes](vendor/opencode-v2/UPSTREAM.md).
+
+Before packaging, download the installer from the [RC2 release](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.2) to `dist/2.0.0-Beta2-RC2/Yan.Agent.Setup.v2.0.0.Beta2-RC2.exe`. There is no need to install it. The script verifies the baseline SHA-256. Output goes to `dist/2.0.0-Beta2-RC3/`.
+
+Optional: for both light and dark shortcut icons, use the Windows SDK resource compiler and Visual Studio linker to build [the icon resources](build/logo-icons.rc) into a resource-only `renderer/assets/logo-icons.dll` (x64, no entry point) before packaging.
 
 ### Code layout
 
@@ -245,12 +257,12 @@ Build output goes to `dist/`. Build scripts may download components and require 
 
 ## Contributing
 
-Share feedback, reproductions and feature requests through [Issues](https://github.com/ViaTumLab/Yan-Agent/issues), and pull requests improving implementation, tests or docs are welcome.
+Share feedback, reproductions and feature requests through [Issues](https://github.com/666-gy/Yan-Agent/issues), and pull requests improving implementation, tests or docs are welcome.
 
 When reporting a problem include the app version, reproduction steps, expected and actual results, and redacted logs or screenshots. Run relevant checks before submitting code and describe the scope and verification.
 
 ## Open source and credits
 
-Yan Agent is released under the [MIT License](LICENSE). Thanks to the developers behind model tooling, desktop apps, browser automation and the open-source ecosystem. Third-party components, skills and plugins keep their own licenses; see [third-party notices](lib/THIRD_PARTY_NOTICES.md) and [skill notices](lib/skills/THIRD_PARTY_NOTICES.md).
+Yan Agent is released under the [MIT License](LICENSE). Thanks to the developers behind model tooling, desktop apps, browser automation and the open-source ecosystem. Third-party components, skills and plugins keep their own licenses; see [third-party notices](lib/THIRD_PARTY_NOTICES.md) and [skill notices](lib/skills/THIRD_PARTY_NOTICES.md). See the [artwork notice](preview/astra-update/NOTICE.md) for third-party artwork and branding in the update dialog.
 
-**Start building with Yan Agent.** [Download v1.8.0](https://github.com/ViaTumLab/Yan-Agent/releases)
+**Start building with Yan Agent.** [Download v2.0.0 Beta2-RC3](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)

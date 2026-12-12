@@ -132,6 +132,47 @@ async function newSessionFixture(page) {
     assert.equal(stateD.fullChat, false, 'active browser tab should stay selected');
 
     await page.screenshot({ path: path.join(evidence, 'panel-fullscreen.png') });
+    // Returning from a tool to Agent must show the latest turn, matching the ruler.
+    await page.evaluate(() => {
+      state.currentSession.messages = Array.from({ length: 24 }, (_, i) => [
+        { role: 'user', content: `Question ${i}` },
+        { role: 'assistant', content: `Answer ${i}\n\n` + 'Conversation content. '.repeat(60) }
+      ]).flat();
+      setEmptyState(false);
+      renderMessages(state.currentSession.messages);
+    });
+    await page.locator('[data-agent-chat-tab]').click();
+    await page.waitForTimeout(400);
+    const latest = await page.evaluate(() => {
+      const sc = document.querySelector('#chatScroll');
+      return { top: sc.scrollTop, gap: sc.scrollHeight - sc.clientHeight - sc.scrollTop };
+    });
+    assert.ok(latest.top > 0 && latest.gap < 3, JSON.stringify(latest));
+    await page.evaluate(() => {
+      state.queuedTurns.set(state.currentSession.id, { text: '继续优化组件 <保留原文>\n' + '这是用户实际输入的长消息。'.repeat(50) });
+      syncQueuedTurnUi();
+    });
+    const queue = await page.evaluate(() => {
+      const host = document.querySelector('#queuedTurnHost');
+      const box = host.getBoundingClientRect();
+      const composer = document.querySelector('#composer').getBoundingClientRect();
+      const css = getComputedStyle(host);
+      const label = host.querySelector('.queued-turn-label');
+      return { gap: composer.top - box.bottom, radius: css.borderBottomLeftRadius, shadow: css.boxShadow,
+        exactText: label.textContent === state.queuedTurns.get(state.currentSession.id).text,
+        ellipsis: getComputedStyle(label).textOverflow, clipped: label.scrollWidth > label.clientWidth,
+        actionsFit: host.querySelector('.queued-turn-actions').getBoundingClientRect().right <= box.right,
+        overflow: host.scrollWidth > host.clientWidth };
+    });
+    assert.ok(Math.abs(queue.gap) < 2, JSON.stringify(queue));
+    assert.equal(queue.radius, '0px');
+    assert.equal(queue.shadow, 'none');
+    assert.equal(queue.exactText, true);
+    assert.equal(queue.ellipsis, 'ellipsis');
+    assert.equal(queue.clipped, true);
+    assert.equal(queue.actionsFit, true);
+    assert.equal(queue.overflow, false);
+    await page.screenshot({ path: path.join(evidence, 'agent-latest-queued.png') });
     console.log('PASS fullscreen new task exits to the normal layout without overflow');
   } finally {
     if (app) await app.close().catch(() => {});

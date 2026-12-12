@@ -27,6 +27,7 @@
   let overlay = null;
   let detailNode = null;
   let shownAt = 0;
+  let bootOnly = false;
 
   function textOf(value) {
     if (value == null) return '';
@@ -167,6 +168,7 @@
     }
     if (Date.now() - startedAt < BOOT_DEADLINE_MS) return;
     clearInterval(bootWatchdog);
+    bootOnly = entries.length === 0;
     show('界面在预期时间内没有完成启动，页面可能一片空白或黑屏。', { source: 'boot-watchdog' });
   }, 1000);
 
@@ -181,6 +183,18 @@
     }
   }, LIVENESS_INTERVAL_MS);
   window.addEventListener('unload', () => clearInterval(livenessProbe));
+
+  // A slow start is not a failure: if the boot warning was the only report and the app
+  // finished booting afterwards, take it down instead of leaving a stale error screen.
+  const bootHeal = setInterval(() => {
+    if (!bootOnly) return;
+    if (entries.length !== 1) { bootOnly = false; return; }
+    if (window[READY_FLAG] !== true) return;
+    bootOnly = false;
+    entries.length = 0;
+    hide();
+    clearInterval(bootHeal);
+  }, 1000);
 
   window.YanFatalError = { show, hide, entries };
 })();

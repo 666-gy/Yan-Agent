@@ -12,7 +12,7 @@ Yan 从 Electron `app.getPath('userData')/YanData/magpie.json` 读取配置。
 2. 在安装了 Magpie 的终端手动运行：`magpie plugin add "<本目录的绝对路径>"`。
    也可使用官方支持的单文件入口 `yan.agent.js`。本任务没有执行安装命令。
 3. Magpie 的 Agents 页通过上述目录识别 **Yan Agent**；选模型后写入独立配置。
-4. 在 Yan 启动新运行。连接期间 Magpie 选择优先于主任务的 Yan 模型选择。
+4. 在 Yan 启动新运行。连接期间 Magpie 网关接管文本模型；Yan 的输入框模型选择器和设置页子代理模型选择器都会显示 Magpie 分组，可直接切换网关模型。
 5. 在 Magpie 关闭 Yan 连接即可恢复逐字段备份。也可将独立文件的 `enabled` 设为 `false`，
    或删除该文件；下一次运行恢复 Yan 原选择。
 
@@ -45,7 +45,8 @@ Yan 从 Electron `app.getPath('userData')/YanData/magpie.json` 读取配置。
 - 主任务在准入时读取一次独立快照，提示词模型身份、事件元数据及内核配置使用同一选择。
   修改文件不热切换正在运行的任务。预热会读取最新配置；Side Chat 保留自身独立模型选择。
   请求指定的推理档位继续生效；手动压缩上下文使用运行配置中的实际 provider 与完整模型 ID。
-- `loadConfig`、`saveConfig`、设置页连接清单保持原有语义，运行覆盖不进入它们；设置页仍展示原模型。
+- `loadConfig`、`saveConfig`、设置页连接清单保持原有语义，运行覆盖不进入普通连接；Yan 的输入框与设置页子代理选择器会显示 Magpie 分组。
+- 在 Yan 内选择 Magpie 模型只写入主配置的 `agent.magpieModelId`，不改写 `magpie.json`；未选择或偏好失效时回退到 `magpie.json` 的 `model`。普通文本模型在 Magpie 连接期间不可切换，需先在 Magpie 断开 Yan 连接。
   专用运行 provider ID 为 `magpie-runtime`，不注册或覆盖用户的 `conn-*` 连接。
 - 缺失文件、空对象或 `enabled:false` 表示关闭；恢复后使用 Yan 原有模型归一化与回退规则。
   原选择已删除/禁用时走原有回退，并以实际运行模型身份为准；没有可用模型时仍按原路径报错。

@@ -1,0 +1,3 @@
+// Resource order is used by YanSetShortcutIcon in installer.nsh.
+1 ICON "renderer\\assets\\logo-light.ico"
+2 ICON "renderer\\assets\\logo-dark.ico"

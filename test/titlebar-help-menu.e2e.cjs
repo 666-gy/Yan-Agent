@@ -87,7 +87,7 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
     await application.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('update:check');
       ipcMain.handle('update:check', () => new Promise(resolve => setTimeout(() => resolve({
-        ok: true, hasUpdate: false, currentVersion: '1.8.0-beta.1-rc.5', latestVersion: '1.8.0-beta.1-rc.5'
+        ok: true, hasUpdate: false, currentVersion: '1.8.0', latestVersion: '1.8.0'
       }), 700)));
     });
     await page.click('#titlebarHelpMenuBtn');
@@ -136,8 +136,8 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
     assert.equal(about.headLogoVisible, true);
     assert.equal(about.closeVisible, true);
     assert.equal(about.name, 'Yan Agent');
-    assert.equal(about.version, '版本 1.8.0 Beta1-RC5');
-    assert.equal(about.date, '发布于 2026年10月28日');
+    assert.equal(about.version, '版本 1.8.0');
+    assert.equal(about.date, '发布于 2026年11月6日');
     assert.equal(about.okLabel, '确定');
     assert.ok(about.markWidth >= 60, `the body mark must be a real logo: ${about.markWidth}`);
     assert.equal(about.panelRadius, '8px');
@@ -197,12 +197,12 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
       };
     });
     assert.equal(whatsNew.title, '本版本更新内容');
-    assert.equal(whatsNew.version, 'Yan Agent v1.8.0 Beta1-RC5');
+    assert.equal(whatsNew.version, 'Yan Agent v1.8.0');
     assert.equal(whatsNew.heroRadius, '16px', 'the version must sit in the rounded plate');
     assert.equal(whatsNew.heroGradient, true, 'the plate must carry the gradient material');
     assert.equal(whatsNew.heroCentered, true, 'the plate must be centered in the body');
     assert.equal(whatsNew.heroLogo, true, 'the plate must show the logo');
-    assert.deepEqual(whatsNew.headings, ['体验优化', 'bug修复']);
+    assert.deepEqual(whatsNew.headings, ['', '一、核心亮点', '二、新功能', '三、体验优化', '四、问题修复', '五、调整说明']);
     assert.ok(whatsNew.listCounts.every(count => count > 0), `sections must be bullet lists: ${whatsNew.listCounts}`);
     assert.ok(whatsNew.listCounts.reduce((sum, count) => sum + count, 0) >= 10);
     assert.equal(whatsNew.overflowY, 'auto');

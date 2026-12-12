@@ -4,14 +4,13 @@
 // immediately right of the "more" button with a short divider between them.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('playwright');
 
 const appRoot = path.resolve(__dirname, '..');
-const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-right-dock-e2e-'));
 const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
 fs.mkdirSync(evidenceDir, { recursive: true });
+const userDataDir = fs.mkdtempSync(path.join(appRoot, '.yanagent', 'right-dock-'));
 
 (async () => {
   let application;
@@ -29,18 +28,6 @@ fs.mkdirSync(evidenceDir, { recursive: true });
       && !!state.currentSession
       && typeof syncRightDock === 'function'
       && !!document.querySelector('#rightDockLaunch'));
-    await page.waitForFunction(() => document.querySelector('#yanStartupHello'));
-    await page.evaluate(async () => {
-      const layer = document.querySelector('#yanStartupHello');
-      const enter = layer?.querySelector('.hello-enter');
-      if (enter) { enter.disabled = false; enter.click(); }
-      for (let index = 0; index < 60 && document.querySelector('#yanStartupHello'); index += 1) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      document.querySelector('#yanStartupHello')?.remove();
-      const app = document.getElementById('app');
-      if (app) app.inert = false;
-    });
 
     const geometry = await page.evaluate(async () => {
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -122,10 +109,18 @@ fs.mkdirSync(evidenceDir, { recursive: true });
     const countState = await page.evaluate(async () => {
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       openRightSidebarTabs.splice(0, openRightSidebarTabs.length);
-      createRightSidebarTab('files');
+      createRightSidebarTab('browser');
+      syncRightDock();
+      const blankCount = countSidePanelContentTabs();
       const agent = createRightSidebarTab('browser', { agentRunId: 'run-1', agentOwned: true });
       const agentController = getBrowserTabController(agent.id);
-      if (agentController) agentController.currentUrl = 'https://example.com/agent';
+      agentController.pendingNavigation = { url: 'https://example.com/agent' };
+      syncRightDock();
+      const loadingCount = document.querySelector('#rightDockLaunch text')?.textContent;
+      agentController.pendingNavigation = null;
+      setBrowserPageState(agentController, 'https://example.com/agent');
+      const agentOnlyCount = document.querySelector('#rightDockLaunch text')?.textContent;
+      createRightSidebarTab('files');
       const web = createRightSidebarTab('browser');
       const webController = getBrowserTabController(web.id);
       if (webController) webController.currentUrl = 'https://www.bing.com';
@@ -139,11 +134,17 @@ fs.mkdirSync(evidenceDir, { recursive: true });
         text: launch.querySelector('text')?.textContent || '',
         title: launch.title,
         tabs: openRightSidebarTabs.length,
-        blankHasUrl: !!getBrowserTabController(blank.id)?.currentUrl
+        blankHasUrl: !!getBrowserTabController(blank.id)?.currentUrl,
+        blankCount, loadingCount, agentOnlyCount,
+        panelClosed: document.querySelector('#app').classList.contains('rs-hidden')
       };
     });
-    assert.equal(countState.text, '2', 'files + loaded page count; agent and blank tabs do not');
-    assert.equal(countState.title, '打开侧边面板（2 个标签页）');
+    assert.equal(countState.blankCount, 0);
+    assert.equal(countState.loadingCount, '1');
+    assert.equal(countState.agentOnlyCount, '1');
+    assert.equal(countState.panelClosed, true);
+    assert.equal(countState.text, '3', 'files + user page + Agent page count; blank tabs do not');
+    assert.equal(countState.title, '打开侧边面板（3 个标签页）');
     assert.equal(countState.blankHasUrl, false);
 
     await page.locator('#taskBar').screenshot({ path: path.join(evidenceDir, 'right-dock-launcher.png') });

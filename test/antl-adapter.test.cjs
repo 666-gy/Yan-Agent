@@ -67,6 +67,23 @@ test('ANTL exposes exactly one constructor and speaks the Messages endpoint', as
   assert.match(seen.headers.get('anthropic-version') || '', /^\d{4}-\d{2}-\d{2}$/);
 });
 
+test('ANTL carries the resolved Kernel tier through SDK serialization to /messages', async () => {
+  const model = 'claude-opus-5-5';
+  for (const reasoningSpeed of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    const config = buildOpenCodeConfig({ providerId: 'custom', modelId: model, apiFormat: 'anthropic', reasoningSpeed });
+    const route = config.provider.custom;
+    const { provider, seen } = await providerWith({ options: route.options });
+    const options = route.models[model].options;
+    await provider(model).doGenerate({ prompt, providerOptions: { anthropic: options } });
+    assert.equal(seen.body.output_config?.effort, reasoningSpeed);
+    assert.equal(seen.body.reasoningEffort, undefined);
+    if (reasoningSpeed === 'medium') {
+      await provider(model).doGenerate({ prompt, providerOptions: { anthropic: { ...options, effort: 'high' } } });
+      assert.equal(seen.body.output_config.effort, 'high');
+    }
+  }
+});
+
 test('ANTL places bounded breakpoints and never exceeds the API cap', async () => {
   const { placeAntlCacheBreakpoints } = await import('../lib/antl-request-shaping.mjs');
   const body = {
@@ -86,17 +103,16 @@ test('ANTL places bounded breakpoints and never exceeds the API cap', async () =
   ];
   const shaped = placeAntlCacheBreakpoints(body, {});
   const placed = marks(shaped);
-  // Longest-lived prefix first, and exactly one conversation breakpoint: a
-  // second one would write a fresh cache entry for tokens already covered.
-  assert.deepEqual(placed, ['tools', 'system', 'messages']);
+  assert.deepEqual(placed, ['tools', 'system', 'messages', 'messages']);
   assert.ok(placed.length <= 4);
-  // The newest turn is volatile by definition and must stay unmarked.
-  assert.equal(shaped.messages.at(-1).content.some(item => item.cache_control), false);
+  assert.deepEqual(shaped.messages.map(m => !!m.content[0].cache_control), [true, false, true]);
   // The input is not mutated; callers re-shape the same object on later turns.
   assert.equal(body.tools.some(item => item.cache_control), false);
   // A caller who placed their own breakpoints keeps control.
   const explicit = { ...body, system: [{ type: 'text', text: 'rules', cache_control: { type: 'ephemeral', ttl: '1h' } }] };
   assert.deepEqual(placeAntlCacheBreakpoints(explicit, {}), explicit);
+  const automatic = { ...body, cache_control: { type: 'ephemeral' } };
+  assert.equal(placeAntlCacheBreakpoints(automatic), automatic);
   // Tools and system alone are enough; no conversation is required.
   assert.ok(marks(placeAntlCacheBreakpoints({ model: 'x', tools: [tool('a')] }, {})).length === 1);
 });
@@ -267,6 +283,37 @@ test('ANTL carries a stable per-conversation metadata.user_id for relay affinity
   assert.equal(seen.calls[1].metadata.user_id, seen.calls[0].metadata.user_id);
   assert.notEqual(seen.calls[2].metadata.user_id, seen.calls[0].metadata.user_id);
   assert.doesNotMatch(seen.calls[0].metadata.user_id, /fixture|same conversation/u);
+});
+
+test('shipped ANTL writes the first input and rolling tool results; prior writes remain direct read anchors', async () => {
+  const { provider, seen } = await providerWith();
+  const model = provider('claude-fable-5-2');
+  const history = [{ role: 'system', content: 'Stable system' }, ...prompt];
+  const run = () => model.doGenerate({ prompt: history, tools: [tool('read')] });
+  await run();
+  for (const count of [1, 24, 1]) {
+    const calls = Array.from({ length: count }, (_, i) => ({ type: 'tool-call',
+      toolName: 'read', toolCallId: `id-${history.length}-${i}`, input: { z: 1, a: 2 } }));
+    history.push({ role: 'assistant', content: calls }, { role: 'tool', content: calls.map(c => ({
+      type: 'tool-result', toolName: c.toolName, toolCallId: c.toolCallId,
+      output: { type: 'text', value: `Large result ${c.toolCallId}: ${'abcdef'.repeat(1024)}` }
+    })) });
+    await run();
+  }
+  // Compare serialized prefixes after stripping only the transport hints. A
+  // direct mark at the old endpoint does not depend on a 20-block lookback.
+  const content = messages => JSON.stringify(messages, (k, v) => k === 'cache_control' ? undefined : v);
+  for (const [i, body] of seen.calls.entries()) {
+    assert.equal(body.metadata.user_id, seen.calls[0].metadata.user_id);
+    const tail = body.messages.at(-1).content.at(-1);
+    assert.equal(tail.type, i ? 'tool_result' : 'text');
+    assert.equal(tail.cache_control.type, 'ephemeral');
+    assert.ok(JSON.stringify(body).split('"cache_control":').length - 1 <= 4);
+    if (!i) continue;
+    const prev = seen.calls[i - 1].messages;
+    assert.equal(content(body.messages.slice(0, prev.length)), content(prev));
+    assert.equal(body.messages[prev.length - 1].content.at(-1).cache_control.type, 'ephemeral');
+  }
 });
 
 test('ANTL drops metadata.user_id once when the relay rejects it', async () => {

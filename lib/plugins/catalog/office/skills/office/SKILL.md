@@ -9,7 +9,7 @@ AI-friendly CLI for .docx, .xlsx, .pptx. Single binary, no dependencies, no Offi
 
 ## Yan Agent runtime
 
-When this Skill is used inside Yan Agent, run every command through the packaged runner:
+In Yan Agent, pass OfficeCLI commands to the activated `officecli` MCP tool using its `command` parameter. Relative file paths resolve in the task workspace. For CLI access, use the packaged runner.
 
 `node "${pluginRoot}/scripts/officecli-runner.js" <officecli command> ...`
 

@@ -52,14 +52,6 @@
   background: color-mix(in srgb, var(--text) 13%, transparent);
   border-color: color-mix(in srgb, var(--text) 20%, transparent);
 }
-.app.wallpaper-enabled.wallpaper-compat .task-bar-folder.task-bar-folder-empty {
-  background: color-mix(in srgb, var(--accent) 82%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 82%, transparent);
-}
-.app.wallpaper-enabled.wallpaper-compat .task-bar-folder.task-bar-folder-empty:hover {
-  background: color-mix(in srgb, var(--accent) 94%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 94%, transparent);
-}
 /* The quick-diff preview is mounted on <body>, outside .app, so it keys off
    the body-level compat class instead. */
 body.wallpaper-compat .review-quick-diff {
@@ -2844,14 +2836,6 @@ html[data-theme="dark"] .skill-logo-image.for-dark { display: block; }
 .app.wallpaper-enabled.wallpaper-compat .task-tools-menu-toggle.active {
   background: color-mix(in srgb, var(--text) 13%, transparent);
   border-color: color-mix(in srgb, var(--text) 20%, transparent);
-}
-.app.wallpaper-enabled.wallpaper-compat .task-bar-folder.task-bar-folder-empty {
-  background: color-mix(in srgb, var(--accent) 82%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 82%, transparent);
-}
-.app.wallpaper-enabled.wallpaper-compat .task-bar-folder.task-bar-folder-empty:hover {
-  background: color-mix(in srgb, var(--accent) 94%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 94%, transparent);
 }
 /* The quick-diff preview is mounted on <body>, outside .app, so it keys off
    the body-level compat class instead. */

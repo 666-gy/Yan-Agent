@@ -4,7 +4,8 @@ window.YanComposerPlugins = (() => {
   const menu = document.getElementById('attachmentMenu');
   const view = document.getElementById('composerPluginView');
   const list = document.getElementById('composerPluginMenuList');
-  let catalog = [], loading = false, failure = '', generation = 0, signature = '';
+  let catalog = [], loading = false, failure = '', signature = '';
+  let revision = 0, loadedRevision = -1, pending = null;
   const isOpen = () => !menu.classList.contains('hidden') && menu.dataset.view === 'main';
   const workspaceKey = value => String(value || '').replaceAll('\\', '/').replace(/\/$/, '').toLowerCase();
   function normalize(items) {
@@ -28,14 +29,27 @@ window.YanComposerPlugins = (() => {
     if (!current.ready) return current.issues?.join('；') || '尚未就绪，请在扩展中检查';
     return '';
   }
-  async function load() {
-    const ticket = ++generation; loading = true; failure = ''; render();
-    try {
-      const [response] = await Promise.all([window.yan.pluginsCatalog(), window.YanAgentCatalog.refresh()]);
-      if (!response?.ok) throw new Error(response?.error || '读取插件失败');
-      if (ticket === generation) catalog = response.plugins;
-    } catch (error) { if (ticket === generation) { catalog = []; failure = error.message; } }
-    finally { if (ticket === generation) { loading = false; signature = ''; render(); } }
+  function load(force = false) {
+    if (pending) return pending;
+    if (!force && loadedRevision === revision) { render(); return; }
+    loading = loadedRevision < 0; failure = ''; render();
+    pending = (async () => {
+      for (;;) {
+        const ticket = revision;
+        try {
+          const [response] = await Promise.all([window.yan.pluginsCatalog(), window.YanAgentCatalog.refresh()]);
+          if (!response?.ok) throw new Error(response?.error || '读取插件失败');
+          if (ticket !== revision) continue;
+          catalog = response.plugins;
+          loadedRevision = ticket;
+        } catch (error) {
+          if (ticket !== revision) continue;
+          failure = error.message; loadedRevision = -1;
+        }
+        break;
+      }
+    })().finally(() => { pending = null; loading = false; render(); });
+    return pending;
   }
   function token(item) {
     const node = document.createElement('span');
@@ -98,11 +112,11 @@ window.YanComposerPlugins = (() => {
     if (menu.classList.contains('hidden')) return;
     if (menu.dataset.view !== 'main') resetComposerAddMenuView();
     view.classList.remove('hidden');
-    signature = ''; void load();
+    void load();
   }
   async function validate(items = state.selectedPlugins) {
     const selected = normalize(items); if (!selected.length) return true;
-    await load();
+    await load(true);
     for (const item of selected) {
       const agent = window.YanAgentCatalog.find(item.id);
       const reason = (agent ? '' : failure) || unavailableReason(agent || catalog.find(plugin => plugin.id === item.id));
@@ -119,6 +133,6 @@ window.YanComposerPlugins = (() => {
     if (!['ArrowDown', 'ArrowUp'].includes(event.key) || !buttons.length) return;
     event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length].focus();
   });
-  window.yan.onPluginsChanged(() => { if (isOpen()) void load(); });
+  window.yan.onPluginsChanged(() => { revision++; if (isOpen()) void load(); });
   return { normalize, set, sync, open, hide, refresh, validate, messageHtml };
 })();

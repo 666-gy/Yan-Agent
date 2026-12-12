@@ -1,15 +1,20 @@
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
+const nestedPanelSessionId = process.argv.find(arg => arg.startsWith('--yan-nested-panel='))?.slice('--yan-nested-panel='.length) || '';
+if (nestedPanelSessionId && !ipcRenderer.sendSync('nested:bind', nestedPanelSessionId)) throw Error('子会话页面归属验证失败');
+
 contextBridge.exposeInMainWorld('yan', {
-  nestedWindowSessionId: process.argv.find(arg => arg.startsWith('--yan-nested-session='))?.slice('--yan-nested-session='.length) || '',
+  previewPlayback: payload => ipcRenderer.invoke('preview:playback', payload),
+  nestedPanelSessionId,
+  nestedPanelPainted: () => { if (nestedPanelSessionId) ipcRenderer.sendToHost('nested-panel-painted', nestedPanelSessionId); },
   nestedState: id => ipcRenderer.invoke('nested:state', id),
   nestedStart: payload => ipcRenderer.invoke('nested:start', payload),
   nestedPreferences: value => ipcRenderer.invoke('nested:preferences', value),
   nestedOpen: id => ipcRenderer.invoke('nested:open', id),
+  nestedNavigation: id => ipcRenderer.invoke('nested:navigation', id),
   nestedStop: id => ipcRenderer.invoke('nested:stop', id),
   onNestedChanged: callback => { const handler = (_event, detail) => callback(detail); ipcRenderer.on('nested:changed', handler); return () => ipcRenderer.removeListener('nested:changed', handler); },
   windowUiReady: () => ipcRenderer.send('win:ui-ready'),
-  onStartupShown: callback => { const handler = () => callback(); ipcRenderer.on('win:startup-shown', handler); return () => ipcRenderer.removeListener('win:startup-shown', handler); },
   onWebuiRequest: cb => { const handler = (_event, request) => cb(request); ipcRenderer.on('webui:request', handler); return () => ipcRenderer.removeListener('webui:request', handler); },
   webuiReply: (id, result) => ipcRenderer.send('webui:reply', { id, result }),
   webuiSnapshots: tasks => ipcRenderer.send('webui:snapshots', tasks),
@@ -27,9 +32,24 @@ contextBridge.exposeInMainWorld('yan', {
   onBashWake: cb => { const handler = (_event, detail) => cb(detail); ipcRenderer.on('bash:wake', handler); return () => ipcRenderer.removeListener('bash:wake', handler); },
   // Config / API / models / skills
   getConfig: () => ipcRenderer.invoke('config:get'),
+  removeCustomAgent: id => ipcRenderer.invoke('custom-agent:remove', id),
+  getCustomAgentExposure: id => ipcRenderer.invoke('custom-agent:exposure', id),
+  getCustomAgentToolCatalog: id => ipcRenderer.invoke('custom-agent:tool-catalog', id),
+  updateCustomAgentTools: (id, tools) => ipcRenderer.invoke('custom-agent:update-tools', id, tools),
+  revealCustomAgentPrompt: id => ipcRenderer.invoke('custom-agent:reveal-prompt', id),
   storageStats: () => ipcRenderer.invoke('storage:stats'),
   storageOpenDir: () => ipcRenderer.invoke('storage:open-dir'),
   storageReview: (options = {}) => ipcRenderer.invoke('storage:review', options),
+  // Runtime UI extensions: user folders under YanData/ui-extensions are loaded
+  // into the renderer without rebuilding the packaged app.
+  uiExtensions: {
+    list: () => ipcRenderer.invoke('ui-ext:list'),
+    read: (id, file) => ipcRenderer.invoke('ui-ext:read', { id, file }),
+    load: id => ipcRenderer.invoke('ui-ext:load', id),
+    openDir: () => ipcRenderer.invoke('ui-ext:open-dir'),
+    stats: () => ipcRenderer.invoke('ui-ext:host-stats'),
+    purge: (options = {}) => ipcRenderer.invoke('ui-ext:purge-cache', options)
+  },
   getLocalHistorySettings: () => ipcRenderer.invoke('general:local-status'),
   setLocalHistorySetting: (key, enabled) => ipcRenderer.invoke('general:local-update', key, enabled),
   openStartupApps: () => ipcRenderer.invoke('general:startup-apps'),
@@ -62,7 +82,21 @@ contextBridge.exposeInMainWorld('yan', {
   }),
   removeProviderConfig: (providerId, supplierId = '') => ipcRenderer.invoke('provider:remove-config', { providerId, supplierId }),
   browserRecoverNetwork: (url) => ipcRenderer.invoke('browser:recover-network', url),
+  browserPreparePlayback: (url, sessionId) => ipcRenderer.invoke('browser:prepare-playback', url, sessionId),
+  browserCheckOrdinaryAddress: url => ipcRenderer.invoke('browser:check-ordinary-address', url),
+  browserLoadPlayback: (id, sessionId) => ipcRenderer.invoke('browser:load-playback', id, sessionId),
   browserTabActivity: value => ipcRenderer.invoke('browser:tab-activity', value),
+  browserCollaboration: (id, request) => ipcRenderer.invoke('browser:collaboration', id, request),
+  onBrowserUserInput: callback => {
+    const handler = (_event, detail) => callback(detail);
+    ipcRenderer.on('browser:user-input', handler);
+    return () => ipcRenderer.removeListener('browser:user-input', handler);
+  },
+  onBrowserUserEscape: callback => {
+    const handler = (_event, detail) => callback(detail);
+    ipcRenderer.on('browser:user-escape', handler);
+    return () => ipcRenderer.removeListener('browser:user-escape', handler);
+  },
   browserWindowOpen: payload => ipcRenderer.invoke('browser-window:open', payload),
   browserWindowFocus: tabId => ipcRenderer.invoke('browser-window:focus', tabId),
   browserWindowRequestRestore: tabId => ipcRenderer.invoke('browser-window:request-restore', tabId),
@@ -207,6 +241,11 @@ contextBridge.exposeInMainWorld('yan', {
     ipcRenderer.on('scheduled-task:run', handler);
     return () => ipcRenderer.removeListener('scheduled-task:run', handler);
   },
+  onScheduledTasksChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('scheduled-tasks:changed', handler);
+    return () => ipcRenderer.removeListener('scheduled-tasks:changed', handler);
+  },
   exportSessionJson: (payload) => ipcRenderer.invoke('session:export-json', payload),
   renameSession: (id, title) => ipcRenderer.invoke('session:rename', { id, title }),
   setSessionPinned: (id, pinned) => ipcRenderer.invoke('session:set-pinned', { id, pinned }),
@@ -268,6 +307,9 @@ contextBridge.exposeInMainWorld('yan', {
   pluginsOfficialMarketStatus: () => ipcRenderer.invoke('plugins:official-market-status'),
   pluginsOfficialMarketRefresh: () => ipcRenderer.invoke('plugins:official-market-refresh'),
   pluginsInstallCatalog: id => ipcRenderer.invoke('plugins:install-catalog', { id }),
+  pluginsPreviewRepository: input => ipcRenderer.invoke('plugins:preview-repository', { input }),
+  pluginsSearch: query => ipcRenderer.invoke('plugins:search', { query }),
+  pluginsInstallRepository: (input, revision) => ipcRenderer.invoke('plugins:install-repository', { input, revision }),
   pluginsCheckUpdate: id => ipcRenderer.invoke('plugins:check-update', { id }),
   pluginsConnectAccount: id => ipcRenderer.invoke('plugins:connect-account', { id }),
   pluginsDisconnectAccount: id => ipcRenderer.invoke('plugins:disconnect-account', { id }),
@@ -334,6 +376,7 @@ contextBridge.exposeInMainWorld('yan', {
   generateVideo: (payload) => ipcRenderer.invoke('video:generate', payload),
   cancelVideoGeneration: (requestId) => ipcRenderer.invoke('video:cancel', requestId),
   readGeneratedImage: (assetId) => ipcRenderer.invoke('image:generated-read', assetId),
+  generatedVideoUrl: (name) => ipcRenderer.invoke('video:generated-url', name),
   openGeneratedImage: (assetId) => ipcRenderer.invoke('image:generated-open', assetId),
   previewImageFile: (filePath) => ipcRenderer.invoke('image:file-open', filePath),
   readImageFile: (filePath) => ipcRenderer.invoke('image:file-read', filePath),
@@ -410,6 +453,7 @@ contextBridge.exposeInMainWorld('yan', {
   mcpTest: (cfg) => ipcRenderer.invoke('mcp:test', cfg),
   mcpStart: (id) => ipcRenderer.invoke('mcp:start', id),
   mcpTools: (id) => ipcRenderer.invoke('mcp:tools', id),
+  cacheMcpTools: (id, tools) => ipcRenderer.invoke('mcp:cache-tools', id, tools),
   mcpStop: (id) => ipcRenderer.invoke('mcp:stop', id),
 
   // Window controls (custom title bar)
@@ -473,6 +517,7 @@ contextBridge.exposeInMainWorld('yan', {
     paths: Array.isArray(options.paths) ? options.paths : null
   }),
   openCodeCancelRun: (runId) => ipcRenderer.invoke('opencode:cancel-run', runId),
+  openCodeRunSettlement: (runId) => ipcRenderer.invoke('opencode:run-settlement', runId),
   openCodeSyncActiveRuns: () => ipcRenderer.invoke('opencode:sync-active-runs'),
   openCodeRecoverRuns: (payload = {}) => ipcRenderer.invoke('opencode:recover-runs', payload || {}),
   yanCoreGetState: (payload = {}) => ipcRenderer.invoke('yan:core-state', payload || {}),

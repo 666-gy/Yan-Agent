@@ -5,6 +5,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { OpenCodeV2Adapter } = require('../lib/kernel-v2/adapter');
 const { buildOpenCodeConfig } = require('../lib/kernel-policy');
 const staging = require('../lib/provider-staging');
+const { resumeContextPressure } = require('../lib/context-settings');
 
 test('shipped kernel obeys threshold and distinguishes overflow recovery with actual context reads', { timeout: 90000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-compaction-flow-'));
@@ -106,4 +107,123 @@ test('shipped kernel obeys threshold and distinguishes overflow recovery with ac
   const refused = await adapter.compressSession({ ...replacement, openCodeConfig: replacementConfig, openCodeSessionId: sessionID });
   assert.equal(refused.compacted, false);
   assert.match(refused.error, /模型未生成有效/);
+
+  // A large previous exchange stalled below the ordinary compaction gate.
+  // Capture the actual requests: the new user message must be sent once, after
+  // a checkpoint, in the existing kernel session. Never call tools to replay it.
+  refuseSummary = false;
+  const largeMarker = 'OLD_LONG_EXCHANGE';
+  await run(sessionID, largeMarker + 'x'.repeat(180000));
+  await run(sessionID, 'Latest short exchange.');
+  const recover = prompt => adapter.run({ ...options, openCodeConfig, openCodeSessionId: sessionID,
+    workspace: root, prompt, resumeContext: { tokens: 68000, stalled: true } }, e => events.push(e));
+  const start = requests.length;
+  const resumed = await recover('NEXT_USER_MARKER');
+  assert.equal(resumed.status, 'done', JSON.stringify(resumed));
+  assert.equal(resumed.openCodeSessionId, sessionID);
+  assert.equal(resumed.text, 'DONE');
+  const recovery = requests.slice(start);
+  assert.equal(recovery.length, 2);
+  assert.ok(JSON.stringify(recovery[0].messages).includes(largeMarker), 'oversized exchange must go to the summarizer');
+  assert.doesNotMatch(JSON.stringify(recovery[0].messages), /NEXT_USER_MARKER/);
+  assert.match(JSON.stringify(recovery[1].messages), /Continue the test/);
+  assert.ok(!JSON.stringify(recovery[1].messages).includes(largeMarker), 'oversized exchange must not be reinserted into the checkpoint');
+  assert.match(JSON.stringify(recovery[1].messages), /Latest short exchange/);
+  assert.equal(JSON.stringify(recovery[1].messages).split('NEXT_USER_MARKER').length, 2);
+  assert.ok(events.some(e => e.type === 'yan.context.compression.completed' && e.data.reason === 'first-packet-stall'));
+  refuseSummary = true;
+  const beforeFailure = requests.length;
+  const failed = await recover('UNSENT_AFTER_REFUSAL');
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /原会话恢复压缩失败/);
+  assert.doesNotMatch(JSON.stringify(requests.slice(beforeFailure)), /UNSENT_AFTER_REFUSAL/);
+
+  refuseSummary = false;
+  const big = { ...options, contextWindow: 250000, compactionThreshold: 200000 };
+  const atPressure = (tokens, prompt) => adapter.run({ ...big, openCodeConfig: buildOpenCodeConfig(big), openCodeSessionId: sessionID,
+    workspace: root, prompt, resumeContext: { tokens, stalled: false } }, e => events.push(e));
+  const beforeEdge = summaries;
+  assert.equal((await atPressure(189999, 'Below the preflight boundary.')).status, 'done');
+  assert.equal(summaries, beforeEdge);
+  const edge = await atPressure(190000, 'Near the threshold; no previous failure.');
+  assert.equal(edge.status, 'done', edge.error);
+  assert.equal(edge.openCodeSessionId, sessionID);
+  assert.equal(summaries, beforeEdge + 1);
+  assert.ok(events.some(e => e.type === 'yan.context.compression.completed' && e.data.reason === 'resume-headroom'));
+});
+
+test('replacement GPT continues a DeepSeek tool task in the same session after a bounded checkpoint', { timeout: 60000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-model-switch-'));
+  const appRoot = path.resolve(__dirname, '..');
+  const adapter = new OpenCodeV2Adapter({ appRoot, dataDir: root });
+  const file = path.join(root, 'receipt.txt');
+  fs.writeFileSync(file, 'RESULT_MARKER\n' + 'old tool output\n'.repeat(600));
+  const traffic = [];
+  let called = false;
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    traffic.push(body);
+    const summary = body.messages.some(m => JSON.stringify(m.content).includes('You MUST use this format for your response'));
+    const source = body.model === 'deepseek-flash';
+    const tool = source && !called && body.tools?.length;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = data => res.write('data: ' + JSON.stringify({ id: 'fixture', model: body.model, ...data }) + '\n\n');
+    if (tool) {
+      called = true;
+      send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'SOURCE_REASONING_MARKER' }, finish_reason: null }] });
+      send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'source_read', type: 'function',
+        function: { name: 'read', arguments: JSON.stringify({ path: file }) } }] }, finish_reason: 'tool_calls' }] });
+    } else {
+      const content = summary ? '## Objective\nContinue from RESULT_MARKER.' : 'DONE';
+      send({ choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    }
+    send({ choices: [], usage: { prompt_tokens: source ? 130000 : 1000, completion_tokens: 20 } });
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await adapter.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const shared = { workspace: root, hasUserWorkspace: true, apiKey: 'fixture', contextWindow: 250000,
+    compactionThreshold: 200000, accessMode: 'full', enableSubagents: false, baseUrl: `http://127.0.0.1:${server.address().port}/v1` };
+  const source = { ...shared, providerId: 'source', modelId: 'deepseek-flash', adapter: 'dsml',
+    deepSeekProviderModule: staging.stageDeepSeekProviderModule({ appRoot, dataDir: root }) };
+  const target = { ...shared, providerId: 'target', modelId: 'gpt-6.2-astra', adapter: 'gptl', gptl: true, apiFormat: 'openai',
+    gptlProviderModule: staging.stageGptlProviderModule({ appRoot, dataDir: root }) };
+  const first = await adapter.run({ ...source, openCodeConfig: buildOpenCodeConfig(source), prompt: 'Read receipt.txt.' });
+  assert.equal(first.status, 'done', first.error);
+  assert.ok(first.toolCalls.some(call => call.name === 'read' && call.ok));
+  assert.match(JSON.stringify(traffic.at(-1).messages), /SOURCE_REASONING_MARKER/);
+  const openCodeSessionId = first.openCodeSessionId;
+  const resumeContext = resumeContextPressure({ openCodeSessionId, messages: [{ agentRun: { ...first,
+    providerId: source.providerId, modelId: source.modelId } }] }, openCodeSessionId, target);
+  const start = traffic.length;
+  const events = [];
+  const next = await adapter.run({ ...target, openCodeSessionId, resumeContext, openCodeConfig: buildOpenCodeConfig(target),
+    prompt: 'NEW_TURN_MARKER' }, event => events.push(event));
+  assert.equal(next.status, 'done', next.error);
+  assert.equal(next.openCodeSessionId, openCodeSessionId);
+  assert.ok(events.some(event => event.type === 'yan.context.compression.completed' && event.data.reason === 'model-switch'));
+  assert.equal(traffic.length - start, 2);
+  const [summary, continued] = traffic.slice(start).map(body => JSON.stringify(body.messages));
+  assert.match(summary, /RESULT_MARKER/);
+  assert.match(summary, /\[truncated\]/);
+  assert.doesNotMatch(summary, /SOURCE_REASONING_MARKER|NEW_TURN_MARKER/);
+  assert.match(continued, /Continue from RESULT_MARKER/);
+  assert.equal(continued.split('NEW_TURN_MARKER').length, 2);
+  assert.equal(next.toolCalls.length, 0);
+  const backPressure = resumeContextPressure({ openCodeSessionId, messages: [{ agentRun: { ...next,
+    providerId: target.providerId, modelId: target.modelId } }] }, openCodeSessionId, source);
+  const beforeReturn = traffic.length;
+  const back = await adapter.run({ ...source, openCodeSessionId, resumeContext: backPressure,
+    openCodeConfig: buildOpenCodeConfig(source), prompt: 'Continue from the checkpoint.' });
+  assert.equal(back.status, 'done', back.error);
+  assert.equal(back.openCodeSessionId, openCodeSessionId);
+  assert.equal(traffic.length, beforeReturn + 1, 'a short switch-back needs only the user request');
+  assert.match(JSON.stringify(traffic.at(-1).messages), /Continue from RESULT_MARKER/);
 });

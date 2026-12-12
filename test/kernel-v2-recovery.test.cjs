@@ -106,6 +106,10 @@ function sidecarFixture(t) {
         return '';
       } };
       if (id === 'node:timers/promises') return { setTimeout: async () => {} };
+      if (id === './ownership') return {
+        processIdentity: async () => '',
+        ownerProcessAlive: async ({ pid }) => Number.isInteger(pid) && pid > 0 && live && !deadPids.has(pid)
+      };
       if (id === './diagnostics') return { watchProcess() {} };
       if (id === './runtime') return { runtimePaths: () => paths, validateStorage() {}, ensureRipgrep() {},
         verifyRuntime: async () => ({ make: () => ({}) }), environment: () => ({}), NODE_ARGS: [] };
@@ -119,7 +123,7 @@ function sidecarFixture(t) {
 
 test('failed stop retains ownership, reports taskkill diagnostics and permits retry', async t => {
   const f = sidecarFixture(t);
-  f.sidecar.acquire();
+  await f.sidecar.acquire();
   f.sidecar.child = f.child;
   await assert.rejects(f.sidecar.stop(), /ownership retained.*pid 12345.*Access denied/);
   assert.equal(f.sidecar.stopRequested, false);
@@ -184,21 +188,21 @@ test('a truncated index error names the file so the user can repair it', t => {
   assert.equal(fs.readFileSync(file, 'utf8'), raw);
 });
 
-test('a half-written ownership file never throws from release or acquire', t => {
+test('a half-written ownership file never throws from release or acquire', async t => {
   const f = sidecarFixture(t);
   fs.writeFileSync(f.sidecar.paths.lock, '');
   f.sidecar.release();
   assert.equal(fs.existsSync(f.sidecar.paths.lock), true, 'an unattributable lock must not be deleted');
-  assert.throws(() => f.sidecar.acquire(), error => {
+  await assert.rejects(f.sidecar.acquire(), error => {
     assert.match(error.message, /ownership file is invalid/);
     assert.ok(error.message.includes(f.sidecar.paths.lock), error.message);
     return true;
   });
 });
 
-test('quit-time kill is synchronous and only releases ownership once the kernel is gone', t => {
+test('quit-time kill is synchronous and only releases ownership once the kernel is gone', async t => {
   const f = sidecarFixture(t);
-  f.sidecar.acquire();
+  await f.sidecar.acquire();
   f.sidecar.child = f.child;
   assert.equal(f.sidecar.killNow(), false);
   assert.equal(f.sidecar.child, f.child);
@@ -305,32 +309,32 @@ test('adapter recovers one cancelled startup and interrupts a released runtime',
   assert.equal(failed.calls(), 1);
 });
 
-test('ownership left by this process is reclaimed once its kernel is gone', t => {
+test('ownership left by this process is reclaimed once its kernel is gone', async t => {
   const f = sidecarFixture(t);
   fs.writeFileSync(f.sidecar.paths.lock, JSON.stringify({ owner: 'previous', hostPID: process.pid, childPID: 4242 }));
   f.deadPids.add(4242);
-  f.sidecar.acquire();
+  await f.sidecar.acquire();
   const lock = JSON.parse(fs.readFileSync(f.sidecar.paths.lock, 'utf8'));
   assert.notEqual(lock.owner, 'previous');
   assert.equal(lock.hostPID, process.pid);
   assert.equal(lock.childPID, undefined);
 });
 
-test('a live kernel keeps this process from reclaiming its own lock', t => {
+test('a live kernel keeps this process from reclaiming its own lock', async t => {
   const f = sidecarFixture(t);
   fs.writeFileSync(f.sidecar.paths.lock, JSON.stringify({ owner: 'previous', hostPID: process.pid, childPID: 4242 }));
-  assert.throws(() => f.sidecar.acquire(), error => {
+  await assert.rejects(f.sidecar.acquire(), error => {
     assert.match(error.message, /already owned/);
     assert.match(error.message, /kernel 4242/);
-    assert.match(error.message, /taskkill \/PID 4242 \/T \/F/);
+    assert.doesNotMatch(error.message, /taskkill/);
     return true;
   });
   assert.equal(JSON.parse(fs.readFileSync(f.sidecar.paths.lock, 'utf8')).owner, 'previous');
 });
 
-test('a lock from another live host is never displaced', t => {
+test('a lock from another live host is never displaced', async t => {
   const f = sidecarFixture(t);
   fs.writeFileSync(f.sidecar.paths.lock, JSON.stringify({ owner: 'other', hostPID: 777, childPID: 888 }));
-  assert.throws(() => f.sidecar.acquire(), /already owned.*host 777/);
+  await assert.rejects(f.sidecar.acquire(), /already owned.*host 777/);
   assert.equal(JSON.parse(fs.readFileSync(f.sidecar.paths.lock, 'utf8')).owner, 'other');
 });

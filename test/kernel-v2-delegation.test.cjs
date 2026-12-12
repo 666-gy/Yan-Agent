@@ -19,7 +19,7 @@ async function fixture(t, respond, overrides = {}) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     const finish = content => { send({ role: 'assistant', content }); send({}, 'stop'); res.end('data: [DONE]\n\n'); };
-    respond(body, { send, finish, end: () => res.end('data: [DONE]\n\n') });
+    respond(body, { send, finish, end: () => res.end('data: [DONE]\n\n') }, req);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -29,7 +29,7 @@ async function fixture(t, respond, overrides = {}) {
   const options = { providerId: 'fixture', modelId: 'fixture', apiKey: 'local', baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     deepSeekProviderModule: staging.stageDeepSeekProviderModule({ appRoot, dataDir: root }), dsml: false,
     accessMode: 'full', ...overrides };
-  return { adapter, request: { ...options, runId: 'probe', workspace: root, hasUserWorkspace: true,
+  return { adapter, options, request: { ...options, runId: 'probe', workspace: root, hasUserWorkspace: true,
     prompt: 'Dispatch independent children and summarize.', openCodeConfig: buildOpenCodeConfig(options) } };
 }
 
@@ -37,6 +37,55 @@ const gate = () => { let resolve; const promise = new Promise(r => { resolve = r
 function tool(stream, name, args, id = 'dispatch') {
   stream.send({ role: 'assistant', tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
   stream.send({}, 'tool_calls'); stream.end();
+}
+
+for (const scenario of ['different-connection', 'different-model', 'different-supplier']) {
+test(`configured subagent model: ${scenario} completes three children in the shared kernel`, { timeout: 60000 }, async t => {
+  let turns = 0;
+  const childRequests = [], parentRequests = [];
+  const { adapter, options, request } = await fixture(t, (body, stream, req) => {
+    const user = JSON.stringify(body.messages.filter(m => m.role === 'user').at(-1));
+    const observed = { model: body.model, authorization: req.headers.authorization, url: req.url };
+    if (user.includes('INDEPENDENT_MODEL_PROBE')) {
+      childRequests.push(observed);
+      return stream.finish('CHILD_MODEL_OK');
+    }
+    parentRequests.push(observed);
+    if (++turns <= 3) return tool(stream, 'spawn_agent', {
+      name: `Probe ${turns}`, prompt: `INDEPENDENT_MODEL_PROBE ${turns}`
+    }, `spawn-${turns}`);
+    stream.finish('PARENT_MODEL_OK');
+  }, { delegationReturn: true });
+  const selection = { providerId: 'fixture', supplierId: 'official', modelId: 'fixture' };
+  const child = { providerId: scenario === 'different-connection' ? 'child-provider' : 'fixture',
+    supplierId: scenario === 'different-supplier' ? 'other' : 'official',
+    modelId: scenario === 'different-supplier' ? 'fixture' : 'child-model' };
+  const routes = [{ ...options, ...selection, id: 'official', models: [{ id: 'fixture' }] }];
+  if (scenario === 'different-model') routes[0].models.push({ id: child.modelId });
+  else routes.push({ ...child, id: child.supplierId, apiKey: 'child-key',
+    baseUrl: options.baseUrl.replace('/v1', '/child/v1'), models: [{ id: child.modelId }] });
+  const runtime = require('./helpers/subagent-model-runtime.cjs').modelRuntime(request.workspace, selection, routes);
+  request.openCodeConfig = runtime.getOpenCodeRuntimeConfig({ api: {}, agent: { subagentModel: child } }, { magpie: null, mcpServers: [] });
+  request.subagentModel = request.openCodeConfig.yanSubagentModel;
+  const result = await adapter.run(request, () => {});
+  assert.equal(result.status, 'done', result.error);
+  assert.equal(result.delegation.reports.length, 3);
+  for (const report of result.delegation.reports) {
+    assert.equal(report.status, 'completed', report.error);
+    assert.equal(report.result, 'CHILD_MODEL_OK');
+  }
+  assert.equal(childRequests.length, 3);
+  for (const observed of childRequests) {
+    assert.equal(observed.model, child.modelId);
+    assert.equal(observed.authorization, scenario === 'different-model' ? 'Bearer local' : 'Bearer child-key');
+    assert.equal(observed.url, scenario === 'different-model' ? '/v1/chat/completions' : '/child/v1/chat/completions');
+  }
+  for (const observed of parentRequests) {
+    assert.equal(observed.model, 'fixture');
+    assert.equal(observed.authorization, 'Bearer local');
+    assert.equal(observed.url, '/v1/chat/completions');
+  }
+});
 }
 
 for (const agentPreset of ['standard', 'uncensored']) {
@@ -53,12 +102,16 @@ test(`${agentPreset}: full-access child executes Bash through the desktop owners
     else stream.finish('PARENT_TURN_COMPLETE');
   }, { agentPreset, delegationReturn: true });
   const env = { url: process.env.YAN_BASH_BRIDGE_URL, token: process.env.YAN_BASH_BRIDGE_TOKEN };
+  const operations = require('../lib/kernel-v2/desktop-operations').createDesktopOperations({
+    appRoot: path.resolve(__dirname, '..'), dataDir: request.workspace
+  });
   const service = require('../lib/main/background-bash').registerBackgroundBash({ ipcMain: { handle() {} }, getMainWindow: () => null,
+    operations,
     runContext: { openCodeActiveRuns: new Map(), openCodeRunAdmissions: new Map() } });
   t.after(() => { service.close(); for (const [key, value] of [['YAN_BASH_BRIDGE_URL', env.url], ['YAN_BASH_BRIDGE_TOKEN', env.token]]) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   await service.ready;
   service.register(request.runId, { yanSessionId: 'desktop-shell-probe' });
-  const result = await adapter.run(request, event => { events.push(event); service.observe(request.runId, event); });
+  const result = await adapter.run(request, event => { events.push(event); service.observe(request.runId, event); }).finally(() => operations.close());
   assert.equal(result.status, 'done');
   assert.match(JSON.stringify(childOutputs), /CHILD_BASH_CONFIRMED/);
   assert.equal(service.list('desktop-shell-probe').length, 1);
@@ -170,6 +223,9 @@ test(`${agentPreset}: real dynamic child runs alongside parent; parent idle wait
   assert.equal(children[0].metadata.yanDelegation.status, 'completed');
   const policy = session => session.permissions.filter(rule => !rule.action.startsWith('yanp_') && rule.action !== 'yan_delegate');
   const parent = await adapter.client.session.get({ sessionID: result.openCodeSessionId });
+  assert.equal(parent.metadata.yanTaskId, request.runId);
+  assert.equal(children[0].metadata.yanTaskId, result.delegation.records[0].activationID);
+  assert.equal(children[0].metadata.yanDesktopTaskId, parent.metadata.yanTaskId);
   assert.deepEqual(policy(children[0]), policy(parent));
   assert.ok(!children[0].permissions.some(rule => rule.action === 'yan_delegate' && rule.effect === 'allow'), 'child must not inherit the delegation grant');
   assert.ok(parent.permissions.some(rule => rule.action === 'yan_delegate' && rule.effect === 'allow'), 'root keeps the delegation grant');

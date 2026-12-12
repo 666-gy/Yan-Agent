@@ -38,11 +38,16 @@ fs.mkdirSync(outputDir, { recursive: true });
     await page.locator('#attachmentMenu:not(.hidden)').waitFor();
     const menu = await page.evaluate(() => {
       const panel = document.querySelector('#attachmentMenu');
+      const composer = document.querySelector('#composer');
+      const rim = getComputedStyle(composer);
+      const box = composer.getBoundingClientRect(), popup = panel.getBoundingClientRect();
       const actionText = [...panel.querySelectorAll('#composerAddMainView > .composer-add-actions button:not(#appSnapshotAction):not(#promptOptimizerPill)')]
         .map(button => button.querySelector('.composer-add-action-name')?.textContent.trim());
       return {
-        width: panel.getBoundingClientRect().width,
-        composerWidth: document.querySelector('#composer').getBoundingClientRect().width,
+        radius: parseFloat(rim.borderTopLeftRadius),
+        topBorder: rim.borderTopColor,
+        leftInset: popup.left - box.left, rightInset: box.right - popup.right,
+        gap: box.top - popup.bottom,
         height: panel.getBoundingClientRect().height,
         actionText,
         skillListPresent: !!document.querySelector('#composerSkillMenuList'),
@@ -53,7 +58,8 @@ fs.mkdirSync(outputDir, { recursive: true });
           .map(icon => icon.textContent.trim())
       };
     });
-    assert.ok(Math.abs(menu.width - menu.composerWidth) <= 8);
+    assert.ok(menu.radius > 0 && menu.topBorder !== 'rgba(0, 0, 0, 0)');
+    assert.ok(Math.abs(menu.leftInset) < 1 && Math.abs(menu.rightInset) < 1 && Math.abs(menu.gap) <= 1);
     assert.ok(menu.height <= 360);
     assert.deepEqual(menu.actionText, [
       '添加附件',
@@ -422,27 +428,22 @@ fs.mkdirSync(outputDir, { recursive: true });
       });
 
       const runCtx = createRunCtx('abort-before-start-ack', false, '');
-      runCtx.runAbortController.abort();
-      const cancellations = [];
-      let errorName = '';
-      try {
-        await rejectStartedOpenCodeRunIfAborted(runCtx, 'late-start-run', async runId => {
-          cancellations.push(runId);
-          return { ok: true };
-        });
-      } catch (error) {
-        errorName = error?.name || '';
-      }
+      state.activeRuns.set(runCtx.sessionId, { runCtx });
+      let deliveries = 0;
+      runCtx.receiveCompletion = () => { deliveries++; };
+      consumeRunSettlement(runCtx, { settled: false, coreTurn: { status: 'aborted' } });
+      const deliveriesWhileLive = deliveries;
+      consumeRunSettlement(runCtx, { settled: true, completed: { status: 'interrupted' } });
+      state.activeRuns.delete(runCtx.sessionId);
+      consumeRunSettlement(runCtx, { settled: true, completed: { status: 'interrupted' } });
       return {
         openCodeSessionId: session.openCodeSessionId,
-        cancellations,
-        errorName
+        deliveriesWhileLive, deliveries
       };
     });
     assert.deepEqual(abortLifecycle, {
       openCodeSessionId: 'poisoned-session',
-      cancellations: ['late-start-run'],
-      errorName: 'AbortError'
+      deliveriesWhileLive: 0, deliveries: 1
     });
 
     console.log(JSON.stringify({

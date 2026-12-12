@@ -56,38 +56,43 @@ const profile = fs.mkdtempSync(path.join(root, '.yanagent', 'question-segments-'
       renderAgentRunBody(body, run, 'Final answer');
       renderAgentRunBody(body, run, 'Final answer');
       renderAssistantMessageActions(owner, run, 1000, Date.now());
-      const tailToggle = !owner.querySelector('.agent-work-toggle');
+      const mergedToggle = !!owner.querySelector('.agent-work-toggle');
       // Completion may append a late result to the tail without any new work.
       run.timeline.push({ type: 'tool_result', stage: 'work', callId: 'question', ok: true, output: 'Yes' });
       const directActions = document.createElement('div');
       directActions.innerHTML = buildAssistantActionsHtml(run, 1000, Date.now());
-      const initialActions = !directActions.querySelector('.agent-work-toggle')
+      const initialActions = !!directActions.querySelector('.agent-work-toggle')
         && !!directActions.querySelector('[data-act="copy"]') && !!directActions.querySelector('time');
       const count = document.querySelectorAll('.question-answer-message').length;
       const order = [...document.querySelectorAll('#messages > .msg')].map(el => el.textContent);
-      const tailOnly = body.textContent.includes('Final answer') && !body.textContent.includes('Before answer');
+      const finalVisible = body.textContent.includes('Final answer') && !body.textContent.includes('Before answer');
+      owner.querySelector('.agent-work-toggle').click();
+      const mergedHistory = body.textContent.includes('Before answer') && body.textContent.includes('After first answer')
+        && body.textContent.includes('<answer>') && body.textContent.includes('Second question?');
       const session = state.currentSession;
       session.messages = [{ role: 'assistant', content: 'Final answer', agentRun: run }];
       await saveCurrentSession(session);
       const saved = await api.getSession(session.id);
       renderMessages(saved.messages);
-      return { immediate, contrast, ellipsis, geometry, settled, stable, noToggle, tailToggle, initialActions, count, order, tailOnly,
-        restoredClean: !document.querySelector('.question-completed-segment').textContent.includes('Final answer'),
+      const restoredOwner = document.querySelector('#messages > .msg.assistant');
+      const restoredFinal = restoredOwner.textContent.includes('Final answer');
+      restoredOwner.querySelector('.agent-work-toggle').click();
+      return { immediate, contrast, ellipsis, geometry, settled, stable, noToggle, mergedToggle, initialActions, count, order, finalVisible, mergedHistory,
+        restoredClean: !document.querySelector('.question-completed-segment') && restoredFinal
+          && restoredOwner.textContent.includes('<answer>'),
         restored: document.querySelectorAll('.question-answer-message').length,
         persisted: saved.messages[0].agentRun.questionTurns.length };
     });
-    for (const key of ['immediate', 'contrast', 'ellipsis', 'settled', 'tailOnly', 'stable', 'noToggle', 'tailToggle', 'initialActions', 'restoredClean']) assert.equal(result[key], true, `${key}: ${JSON.stringify(result.geometry)}`);
-    assert.equal(result.count, 2);
-    assert.equal(result.restored, 2);
+    for (const key of ['immediate', 'contrast', 'ellipsis', 'settled', 'finalVisible', 'mergedHistory', 'stable', 'noToggle', 'mergedToggle', 'initialActions', 'restoredClean']) assert.equal(result[key], true, `${key}: ${JSON.stringify(result.geometry)}`);
+    assert.equal(result.count, 0);
+    assert.equal(result.restored, 0);
     assert.equal(result.persisted, 2);
-    assert.equal(result.order.length, 5);
-    assert.match(result.order[0], /Before answer/);
-    assert.match(result.order[2], /After first answer/);
-    assert.match(result.order[4], /Final answer/);
+    assert.equal(result.order.length, 1);
+    assert.match(result.order[0], /Final answer/);
     assert.deepEqual(errors, []);
     fs.mkdirSync(path.join(root, '.yanagent', 'evidence'), { recursive: true });
     await page.screenshot({ path: path.join(root, '.yanagent', 'evidence', 'question-turn-segments.png') });
-    console.log('PASS question answers: immediate bubbles, contrast, ellipsis, two splits, settled visibility and saved restoration');
+    console.log('PASS question answers: live splits, stable bubbles, completion merge, expandable answers and saved restoration');
   } finally {
     await app?.close();
     fs.rmSync(profile, { recursive: true, force: true });

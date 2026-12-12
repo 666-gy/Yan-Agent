@@ -1,0 +1,21 @@
+const {_electron}=require('playwright');
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+(async()=>{const profile=fs.mkdtempSync(path.join(os.tmpdir(),'yan-preset-scroll-'));let app;try{
+app=await _electron.launch({executablePath:require('electron'),args:[process.cwd()],env:{...process.env,YAN_E2E_MODE:'1',YAN_E2E_USER_DATA_DIR:profile}});
+const page=await app.firstWindow();await page.waitForFunction(()=>window.__YAN_APP_READY__&&state.currentSession);
+await page.evaluate(()=>{window.YanStartupHello?.skip();state.config.customAgents=Array.from({length:25},(_,i)=>({id:'custom-scroll-'+i,name:'测试模式 '+i,description:'用于验证多模式菜单滚动和窗口边界。'}));window.YanAgentPresets.sync();});
+await page.locator('#agentPresetButton').click();const menu=page.locator('#agentPresetMenu');
+const fit=await menu.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,viewport:innerHeight,overflow:el.scrollHeight>el.clientHeight}));assert.ok(fit.top>=0&&fit.bottom<=fit.viewport&&fit.overflow,JSON.stringify(fit));
+const heights=await menu.evaluate(el=>({actual:el.getBoundingClientRect().height,builtins:['standard','minimal','creative','daily','uncensored'].reduce((sum,id)=>sum+el.querySelector(`[data-preset="${id}"]`).getBoundingClientRect().height,0)+parseFloat(getComputedStyle(el).borderTopWidth)+parseFloat(getComputedStyle(el).borderBottomWidth)}));
+assert.ok(Math.abs(heights.actual-heights.builtins)<1,JSON.stringify(heights));
+await page.waitForFunction(()=>!document.getElementById('agentPresetMenu').classList.contains('is-scrolling'));
+await menu.hover();await page.mouse.wheel(0,360);
+await page.waitForFunction(()=>document.getElementById('agentPresetMenu').scrollTop>0&&document.getElementById('agentPresetMenu').classList.contains('is-scrolling'));
+await page.waitForFunction(()=>!document.getElementById('agentPresetMenu').classList.contains('is-scrolling'));
+await page.keyboard.press('End');
+assert.equal(await page.evaluate(()=>document.activeElement.dataset.preset),'custom-scroll-24');
+const last=await menu.locator('[data-preset="custom-scroll-24"]').boundingBox(),box=await menu.boundingBox();assert.ok(last.y>=box.y&&last.y+last.height<=box.y+box.height+1);
+await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(860,600));await page.waitForTimeout(250);
+const resized=await menu.boundingBox();assert.ok(resized.y>=0);await page.keyboard.press('Escape');assert.equal(await menu.isVisible(),false);
+console.log('PASS: 30 modes, bounded menu, wheel scrolling, transient scrollbar, keyboard End, resize, Escape');
+}finally{await app?.close();fs.rmSync(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}})().catch(e=>{console.error(e);process.exitCode=1});

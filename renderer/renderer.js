@@ -5,9 +5,13 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const api = window.yan;
-const NESTED_WINDOW_SESSION_ID = api.nestedWindowSessionId || '';
+const NESTED_PANEL_SESSION_ID = api.nestedPanelSessionId || '';
 let nestedStartGate = null;
-document.documentElement.classList.toggle('nested-session-window', !!NESTED_WINDOW_SESSION_ID);
+document.documentElement.classList.toggle('nested-session-panel', !!NESTED_PANEL_SESSION_ID);
+// The main composer never owns a child start gate, even for a single frame.
+const gateTemplate = $('#nestedStartGateTemplate');
+if (NESTED_PANEL_SESSION_ID && gateTemplate) gateTemplate.replaceWith(gateTemplate.content);
+else gateTemplate?.remove();
 
 // Historical role labels remain for old records; new delegation uses dynamic task names.
 const SUBAGENT_ROLE_LABELS = Object.freeze({});
@@ -75,6 +79,9 @@ async function consumeQuickInputPrompt() {
 api.onScheduledTaskRun?.((payload = {}) => {
   void handleScheduledTaskRun(payload);
 });
+api.onScheduledTasksChanged?.(() => {
+  void refreshScheduledTasks();
+});
 api.onQuickInputSubmit?.((detail = {}) => {
   const prompt = String(detail.text || '').trim();
   if (!prompt) return;
@@ -85,6 +92,7 @@ api.onQuickInputSubmit?.((detail = {}) => {
 const pendingAttachmentUploads = new Map();
 const state = {
   config: null,
+  magpie: null,           // credential-free Magpie gateway status for the pickers
   sessions: [],
   currentSession: null,
   attachments: [],        // [{name, path, size}]
@@ -101,6 +109,19 @@ let taskCapsuleMenuOpen = false;
 
 const WORKSPACE_SIDEBAR_META_KEY = 'yan.workspace-sidebar-meta.v1';
 const WORKSPACE_COLLAPSED_KEY = 'yan.workspace-sidebar-collapsed.v1';
+const PINNED_SECTION_COLLAPSED_KEY = 'yan.sidebar-pinned-collapsed.v1';
+const LAST_MAIN_SESSION_KEY = 'yan.last-main-session.v1';
+let sessionSelectionVersion = 0;
+
+function lastMainSessionId() {
+  try { return localStorage.getItem(LAST_MAIN_SESSION_KEY); } catch { return null; }
+}
+
+function rememberMainSession(id) {
+  if (!NESTED_PANEL_SESSION_ID) {
+    try { localStorage.setItem(LAST_MAIN_SESSION_KEY, id); } catch {}
+  }
+}
 
 function loadWorkspaceSidebarMeta() {
   try {
@@ -128,11 +149,21 @@ function saveCollapsedWorkspaceGroups() {
   try { window.localStorage.setItem(WORKSPACE_COLLAPSED_KEY, JSON.stringify([...collapsedWorkspaceGroups])); } catch {}
 }
 
+function loadPinnedSectionCollapsed() {
+  try { return window.localStorage.getItem(PINNED_SECTION_COLLAPSED_KEY) === '1'; } catch { return false; }
+}
+
+function savePinnedSectionCollapsed() {
+  try { window.localStorage.setItem(PINNED_SECTION_COLLAPSED_KEY, pinnedSectionCollapsed ? '1' : '0'); } catch {}
+}
+
 let workspaceSidebarMeta = loadWorkspaceSidebarMeta();
 let collapsedWorkspaceGroups = loadCollapsedWorkspaceGroups();
+let pinnedSectionCollapsed = loadPinnedSectionCollapsed();
 
 const MAX_CONCURRENT_RUNS = 10;
 const pendingAgentHandoffs = new Map();
+const handoffAutoStarts = new Set();
 
 // --- 并发任务辅助函数 ---
 function isSessionExecutionActive(sessionId) {
@@ -316,6 +347,7 @@ function publishPetRunState(runCtx, overrides = {}) {
 }
 
 function syncPetFocusedSession(session = state.currentSession) {
+  if (NESTED_PANEL_SESSION_ID) return;
   const sessionId = session?.id ? String(session.id) : null;
   petFocusedSessionId = sessionId;
 
@@ -347,7 +379,7 @@ function syncPetFocusedSession(session = state.currentSession) {
 }
 
 function startPetSupervision(runCtx, session, initialMessage = 'Yan Agent is starting up') {
-  if (!runCtx?.sessionId) return;
+  if (!runCtx?.sessionId || isNestedTask(session || runCtx.sessionId)) return;
   runCtx.sessionRef = session || runCtx.sessionRef;
   const monitor = {
     signatures: new Map(),
@@ -508,7 +540,7 @@ function petWorkflowMessage(name, args = {}) {
   if (tool === 'create_skill') return `我正在创建新技能 ${args?.name || args?.id || ''}`.trim();
   if (tool === 'remove_skill') return '正在删除 Skill';
   if (tool === 'fire_confetti') return '正在请求五彩纸屑';
-  if (tool === 'create_handoff' || tool === 'change_workspace') return '正在切换任务';
+  if (tool === 'create_handoff' || tool === 'new_session' || tool === 'change_workspace') return '正在切换任务';
   if (tool === 'read_source_context') return '正在读取来源任务';
   return describePetTool(name, args);
 }
@@ -562,7 +594,7 @@ function handlePetSupervisorEvent(event = {}, runCtx) {
 }
 
 function finishPetSupervision(runCtx, status, message) {
-  if (!runCtx?.sessionId) return;
+  if (!runCtx?.sessionId || isNestedTask(runCtx.sessionRef || runCtx.sessionId)) return;
   const labels = {
     completed: { status: 'completed', message: '任务已完成' },
     paused: { status: 'paused', message: message || '任务已停止' },
@@ -707,6 +739,13 @@ function bindSkillLogoFallbacks(root) {
 async function init() {
   performance.mark('yan-init-start');
   state.config = await api.getConfig();
+  // Warm the shared picker cache once so the first badge can already show the
+  // Magpie gateway model instead of the saved fallback connection.
+  const bootModels = await api.listQuickModels().catch(() => null);
+  if (bootModels && Array.isArray(bootModels.models)) {
+    quickModelsCache = bootModels;
+    state.magpie = bootModels.magpie || null;
+  }
 
   applyTheme(state.config.theme);
   applyLanguage(state.config.language);
@@ -795,6 +834,9 @@ async function init() {
 
   let nestedRefresh = Promise.resolve();
   api.onNestedChanged?.(detail => {
+    if (detail?.navigation) window.YanNestedTaskNav.changed(detail.navigation);
+    window.YanNestedPanels?.sync(detail?.navigation);
+    if (detail?.live) return; // Inline lifecycle only; never reload sessions for token deltas.
     nestedRefresh = nestedRefresh.catch(() => {}).then(async () => {
       await refreshSessions();
       await reconcileOpenCodeActiveRuns();
@@ -806,6 +848,11 @@ async function init() {
   api.onModelChanged?.(async () => {
     try {
       state.config = await api.getConfig();
+      const refreshed = await api.listQuickModels().catch(() => null);
+      if (refreshed && Array.isArray(refreshed.models)) {
+        quickModelsCache = refreshed;
+        state.magpie = refreshed.magpie || null;
+      }
       const modelPickerOpen = $('#modelPickerDialog')?.open || !$('#modelQuickMenu')?.classList.contains('hidden');
       if (modelPickerOpen) resetModelPickerDraft();
       renderModelBadge();
@@ -826,20 +873,18 @@ async function init() {
 
   window.addEventListener('focus', () => updateContextInfo());
 
-  // Auto-create first session if none. If the most recent session belonged to
-  // a workspace folder that has been deleted, never reopen it — start Blank.
-  if (NESTED_WINDOW_SESSION_ID) {
-    await loadSession(NESTED_WINDOW_SESSION_ID);
-  } else if (state.sessions.length === 0) {
-    await newSession();
-  } else if (state.sessions[0].workspaceMissing) {
-    state.config = await api.setConfig({ workspace: '' });
-    await newSession();
-  } else if (!state.currentSession) {
-    // Startup can finish after the user (or a restored task) has already
-    // opened a session. Never overwrite that selection with the first row,
-    // which would also replace a complete conversation with a fresh tail.
-    await loadSession((state.sessions.find(s => !s.nested?.parentId) || state.sessions[0]).id);
+  if (NESTED_PANEL_SESSION_ID) {
+    await loadSession(NESTED_PANEL_SESSION_ID);
+  } else if (!state.currentSession && !sessionSelectionVersion) {
+    // Pins order the sidebar, not the startup selection. A grid child has
+    // its own window and cannot be restored as the main window's task.
+    const available = state.sessions.filter(s => !s.workspaceMissing);
+    const lastId = lastMainSessionId();
+    const target = available.find(s => s.id === lastId && !s.nested?.parentId)
+      || available.filter(s => !s.nested?.parentId && !s.scheduledTaskId)
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (target) await loadSession(target.id);
+    else await newSession({ standalone: true, forceNew: true });
   }
   // A queued Intent can outlive the renderer that created it. Dispatch only
   // after the initial session/UI is ready, so background recovery cannot race
@@ -855,9 +900,15 @@ async function init() {
   }
 
   showMainPage('chat');
-  quickInputHandlerReady = true;
-  void consumeQuickInputPrompt();
-  await window.YanTaskLinks.initialize();
+  if (NESTED_PANEL_SESSION_ID && state.currentSession?.id === NESTED_PANEL_SESSION_ID) {
+    requestAnimationFrame(() => requestAnimationFrame(() => api.nestedPanelPainted()));
+  }
+  if (!NESTED_PANEL_SESSION_ID) {
+    await refreshScheduledTasks();
+    quickInputHandlerReady = true;
+    void consumeQuickInputPrompt();
+    await window.YanTaskLinks.initialize();
+  }
   window.__YAN_APP_READY__ = true;
   performance.mark('yan-init-ready');
   performance.measure('yan-init', 'yan-init-start', 'yan-init-ready');
@@ -887,6 +938,10 @@ async function openTaskFromPet(sessionId) {
 function updateGreeting() {
   const el = $('#greeting');
   if (!el) return;
+  if (NESTED_PANEL_SESSION_ID) {
+    el.textContent = '准备好后，开始这个子会话。';
+    return;
+  }
   const workspace = String(state.currentSession?.workspace || '').trim();
   const label = workspace ? workspaceGroupLabel(workspace) : '';
   el.textContent = label && label !== 'blank'
@@ -996,9 +1051,11 @@ function applyReadingFont(value) {
 
 async function refreshSessions() {
   state.sessions = await api.listSessions();
+  if (!NESTED_PANEL_SESSION_ID) window.YanTaskMenu?.clearNestedUnread?.(state.sessions);
   const blanks = state.sessions.filter(session => isBlankUnassignedNewChat(session) && !state.composerDrafts.has(String(session.id)));
   if (blanks.length > 1) {
-    const currentBlank = blanks.find(session => session.id === state.currentSession?.id);
+    const preferredId = state.currentSession?.id || (!sessionSelectionVersion && lastMainSessionId());
+    const currentBlank = blanks.find(session => session.id === preferredId);
     const keepId = currentBlank?.id || blanks[0].id;
     const redundantBlanks = blanks.filter(session => session.id !== keepId);
     const deletionResults = await Promise.all(redundantBlanks.map(session => api.deleteSession(session.id)));
@@ -1082,7 +1139,7 @@ async function listRecoveredYanCoreTurns(startupState = null) {
   try {
     const snapshot = startupState || await invokeYanCore('yanCoreGetState', { startup: true });
     return Object.values(snapshot?.turns && typeof snapshot.turns === 'object' ? snapshot.turns : {})
-      .filter(turn => !NESTED_WINDOW_SESSION_ID || turn.threadId === NESTED_WINDOW_SESSION_ID)
+      .filter(turn => !NESTED_PANEL_SESSION_ID || turn.threadId === NESTED_PANEL_SESSION_ID)
       .filter(turn => !turn?.recovery?.replayedAt && (turn?.status === 'recovering' || (turn?.status === 'aborted' && turn.recovery)));
   } catch (error) {
     console.warn('[yan-core] recovery state read failed:', error);
@@ -1524,7 +1581,7 @@ async function performSessionDeletionFromSidebar(id) {
 function getVisibleProjectGroups() {
   const groups = new Map();
   state.sessions.forEach(session => {
-    if (session.scheduledTaskId) return;
+    if (session.scheduledTaskId || session.nested?.parentId) return;
     const workspace = String(session.nested?.projectWorkspace || session.workspace || '').trim();
     const key = workspaceGroupKey(session);
     const label = workspaceGroupLabel(workspace);
@@ -1539,7 +1596,7 @@ function getVisibleProjectGroups() {
     });
     const group = groups.get(key);
     group.running ||= isSessionRunning(session.id);
-    if (!session.pinned || session.nested?.parentId || state.sessions.some(child => child.nested?.parentId === session.id)) group.sessions.push(session);
+    if (!session.pinned) group.sessions.push(session);
     group.latest = Math.max(group.latest, Number(session.updatedAt) || 0);
   });
 
@@ -1578,15 +1635,28 @@ function isTaskPageFocused(sessionId) {
 // A task result is unread when the user was not looking at that task page when
 // it settled. This includes another task, settings/plugins, and a background
 // app window; the dot clears as soon as the task page is actually focused.
+function isNestedTask(session) {
+  const id = typeof session === 'string' ? session : session?.id;
+  return !!(id && (NESTED_PANEL_SESSION_ID === id || session?.nested?.parentId
+    || state.sessions.find(item => item.id === id)?.nested?.parentId
+    || getRunCtx(id)?.sessionRef?.nested?.parentId));
+}
 function markTaskCompletionAttention(session, status) {
-  if (!session?.id) return;
+  if (!session?.id || isNestedTask(session)) return;
   if (status === 'paused' || status === 'interrupted') return;
   window.YanTaskMenu?.markCompleted?.(session.id, isTaskPageFocused(session.id));
 }
 
 let lastUnreadTaskCount = -1;
 function updateRailUnreadDot() {
-  const unreadSessions = state.sessions.filter(session => window.YanTaskMenu?.isUnread?.(session.id));
+  if (NESTED_PANEL_SESSION_ID) return; // Only the main window owns the app badge.
+  updateScheduledTaskActivity();
+  // Each schedule row opens only its current session. Historical runs and
+  // sessions left by deleted schedules must not create an unreachable badge.
+  const scheduledSessionIds = new Set(scheduledTasks.map(task => task.sessionId).filter(Boolean));
+  const unreadSessions = state.sessions.filter(session =>
+    !session.nested?.parentId && (!session.scheduledTaskId || scheduledSessionIds.has(session.id))
+    && window.YanTaskMenu?.isUnread?.(session.id));
   const scheduledCount = unreadSessions.filter(session => !!session.scheduledTaskId).length;
   const count = unreadSessions.length;
   for (const [nav, title, unreadCount] of [
@@ -1626,12 +1696,13 @@ function renderSessionList() {
   const list = $('#sessionList');
   const visibleGroups = getVisibleProjectGroups();
   const pinnedSessions = state.sessions
-    .filter(session => !!session.pinned && !session.scheduledTaskId && !session.nested?.parentId && !state.sessions.some(child => child.nested?.parentId === session.id))
+    .filter(session => !!session.pinned && !session.scheduledTaskId && !session.nested?.parentId)
     .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   if (visibleGroups.length === 0 && pinnedSessions.length === 0) {
     list.innerHTML = '<div class="session-empty">暂无对话 · 点击上方开始</div>';
     trackSessionTitleOverflow(list);
     updateRailUnreadDot();
+    window.YanRunningMainSessions?.sync();
     return;
   }
 
@@ -1654,9 +1725,15 @@ function renderSessionList() {
       </div>`;
   };
 
+  const pinnedToggleIcon = `<svg class="project-toggle-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${pinnedSectionCollapsed ? 'M6 9L12 15L18 9' : 'M9 6L15 12L9 18'}"/></svg>`;
   const pinnedMarkup = pinnedSessions.length
-    ? `<section class="sidebar-list-section pinned-section">
-        <div class="sidebar-list-section-label">置顶</div>
+    ? `<section class="sidebar-list-section pinned-section${pinnedSectionCollapsed ? ' is-collapsed' : ''}">
+        <div class="sidebar-list-section-header pinned-section-header">
+          <span class="sidebar-list-section-label">置顶</span>
+          <div class="project-section-actions" aria-label="置顶视图操作">
+            <button type="button" class="project-section-action" data-pinned-view-action="${pinnedSectionCollapsed ? 'expand' : 'collapse'}" title="${pinnedSectionCollapsed ? '展开置顶任务' : '折叠置顶任务'}" aria-label="${pinnedSectionCollapsed ? '展开置顶任务' : '折叠置顶任务'}">${pinnedToggleIcon}</button>
+          </div>
+        </div>
         <div class="pinned-session-list">${pinnedSessions.map(session => renderSessionRow(session, { pinnedSection: true })).join('')}</div>
       </section>`
     : '';
@@ -1674,32 +1751,10 @@ function renderSessionList() {
         <div class="workspace-groups">${visibleGroups.map(group => {
     const collapsed = collapsedWorkspaceGroups.has(group.key);
     const groupDead = group.sessions.some(session => session.workspaceMissing === true);
-    const renderNestedSessionRows = (sessions) => {
-      const children = new Map();
-      sessions.forEach(session => {
-        const parent = String(session.nested?.parentId || '');
-        if (parent) { if (!children.has(parent)) children.set(parent, []); children.get(parent).push(session); }
-      });
-      const seen = new Set();
-      const renderNode = (session) => {
-        if (seen.has(session.id)) return '';
-        seen.add(session.id);
-        const row = renderSessionRow(session);
-        const nested = (children.get(session.id) || []).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
-        if (!nested.length) return row;
-        return `<div class="nested-session-branch" data-nested-parent="${escapeAttr(session.id)}">${row}${nested.map(child => `<div class="nested-session-child">${renderNode(child)}</div>`).join('')}</div>`;
-      };
-      const roots = sessions.filter(session => {
-        const parent = String(session.nested?.parentId || '');
-        return !parent || !sessions.some(candidate => candidate.id === parent);
-      });
-      return [...roots, ...sessions].map(root => renderNode(root)).join('');
-    };
-
-    const tasks = renderNestedSessionRows([...group.sessions].sort((a, b) => {
+    const tasks = [...group.sessions].sort((a, b) => {
       if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
       return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
-    }));
+    }).map(renderSessionRow).join('');
 
     return `
       <section class="workspace-group ${collapsed ? 'is-collapsed' : ''} ${groupDead ? 'is-dead-workspace' : ''}" data-workspace-group="${escapeAttr(group.key)}">
@@ -1724,6 +1779,13 @@ function renderSessionList() {
       saveCollapsedWorkspaceGroups();
       renderSessionList();
     });
+  });
+
+  list.querySelector('[data-pinned-view-action]')?.addEventListener('click', event => {
+    event.stopPropagation();
+    pinnedSectionCollapsed = !pinnedSectionCollapsed;
+    savePinnedSectionCollapsed();
+    renderSessionList();
   });
 
   list.querySelectorAll('[data-workspace-pin-toggle]').forEach(button => {
@@ -1845,6 +1907,7 @@ function renderSessionList() {
     });
   });
   updateRailUnreadDot();
+  window.YanRunningMainSessions?.sync();
 }
 
 // A workspace folder that no longer exists invalidates every task bound to
@@ -1887,6 +1950,7 @@ async function confirmDeadWorkspaceCleanup(summary) {
 let newSessionPromise = null;
 
 async function newSession(options = {}) {
+  if (NESTED_PANEL_SESSION_ID) return;
   window.YanVoiceInput?.cancel();
   if (newSessionPromise) return newSessionPromise;
   newSessionPromise = createOrActivateNewSession(options);
@@ -1898,7 +1962,8 @@ async function newSession(options = {}) {
 }
 
 async function createOrActivateNewSession({ standalone = false, forceNew = false, workspace = null } = {}) {
-  if (NESTED_WINDOW_SESSION_ID) return state.currentSession;
+  if (NESTED_PANEL_SESSION_ID) return state.currentSession;
+  const selection = ++sessionSelectionVersion;
   cancelPromptOptimization({ announce: false });
   closeModelPicker();
   closeReasoningPicker();
@@ -1910,7 +1975,10 @@ async function createOrActivateNewSession({ standalone = false, forceNew = false
   const inheritedWorkspace = workspace != null
     ? String(workspace).trim()
     : (standalone ? '' : String(state.currentSession?.workspace || '').trim());
-  const reusableDraft = session => isBlankNewChat(session);
+  if (inheritedWorkspace && state.sessions.some(s => s.nestedWorkspace && workspaceGroupKey(s.workspace) === workspaceGroupKey(inheritedWorkspace))) {
+    toast('请选择主项目目录，不要选择子会话的隔离工作区'); return null;
+  }
+  const reusableDraft = session => !session.nested?.parentId && !session.nestedWorkspace && isBlankNewChat(session);
   const existing = inheritedWorkspace
     ? state.sessions.find(session => (
         reusableDraft(session)
@@ -1931,14 +1999,17 @@ async function createOrActivateNewSession({ standalone = false, forceNew = false
   }
   showSessionLoading('正在创建新对话…');
   const s = await api.createSession(forceNew || Boolean(inheritedWorkspace), inheritedWorkspace);
+  if (selection !== sessionSelectionVersion) return;
   if (!s) {
     showSessionLoading('无法创建新对话');
     return null;
   }
   s.runtime = runtime;
   await initializeSessionModel(s);
+  if (selection !== sessionSelectionVersion) return;
   const previousSessionId = String(state.currentSession?.id || '');
   state.currentSession = s;
+  rememberMainSession(s.id);
   switchRightSidebarTask(previousSessionId, s.id);
   window.YanPromptSuggestions?.clear?.();
   syncAgentBrowserVisibility();
@@ -1951,6 +2022,7 @@ async function createOrActivateNewSession({ standalone = false, forceNew = false
     : await api.setConfig({ workspace: '' });
   await renderRightSidebarReview({ force: true });
   syncCurrentSessionAgentUi(s);
+  syncAgentQuestionSurfaceForSession(s.id);
   renderModelBadge();
   updateTaskBar();
   updateSendState();
@@ -1958,10 +2030,10 @@ async function createOrActivateNewSession({ standalone = false, forceNew = false
   window.YanPromptSuggestions?.onSessionOpened?.(s);
 }
 
-async function loadSession(id, { record = null, isCurrent = () => true, preserveFullAgentCanvas = false } = {}) {
-  if (NESTED_WINDOW_SESSION_ID && id !== NESTED_WINDOW_SESSION_ID) return;
-  if (!NESTED_WINDOW_SESSION_ID && state.sessions.find(s => s.id === id)?.nested?.parentId && state.config?.nestedSessions?.style === 'grid' && api.nestedOpen) {
-    await api.nestedOpen(id); return;
+async function loadSession(id, { record = null, isCurrent: stillRequested = () => true, preserveFullAgentCanvas = false } = {}) {
+  if (NESTED_PANEL_SESSION_ID && id !== NESTED_PANEL_SESSION_ID) return;
+  if (!NESTED_PANEL_SESSION_ID && (record || state.sessions.find(s => s.id === id))?.nested?.parentId) {
+    await window.YanNestedPanels.open(id); return;
   }
   window.YanVoiceInput?.cancel();
   cancelPromptOptimization({ announce: false });
@@ -1970,6 +2042,8 @@ async function loadSession(id, { record = null, isCurrent = () => true, preserve
     await confirmDeadWorkspaceCleanup(summary);
     return;
   }
+  const selection = ++sessionSelectionVersion;
+  const isCurrent = () => selection === sessionSelectionVersion && stillRequested();
   const previousSessionId = String(state.currentSession?.id || '');
   const switchingSessions = Boolean(previousSessionId && previousSessionId !== String(id));
   if (switchingSessions) {
@@ -1982,6 +2056,9 @@ async function loadSession(id, { record = null, isCurrent = () => true, preserve
   const activeEntry = state.activeRuns.get(id);
   const s = activeEntry?.sessionRef || record || await api.getSession(id, { messageLimit: MESSAGE_LOAD_LIMIT });
   if (!isCurrent()) return;
+  if (!NESTED_PANEL_SESSION_ID && s?.nested?.parentId) {
+    await window.YanNestedPanels.open(id); return;
+  }
   if (!s) {
     showSessionLoading('任务打开失败');
     return;
@@ -1995,6 +2072,7 @@ async function loadSession(id, { record = null, isCurrent = () => true, preserve
   await initializeSessionModel(s);
   if (!isCurrent()) return;
   state.currentSession = s;
+  rememberMainSession(s.id);
   switchRightSidebarTask(previousSessionId, s.id, { preserveFullAgentCanvas });
   window.YanPromptSuggestions?.clear?.();
   syncAgentBrowserVisibility();
@@ -2005,20 +2083,69 @@ async function loadSession(id, { record = null, isCurrent = () => true, preserve
   renderMessages(s.messages || []);
   setEmptyState((s.messages || []).length === 0 && !s.forkOrigin);
   ensureEarlierMessagesBar(s);
-  state.config = NESTED_WINDOW_SESSION_ID ? { ...state.config, workspace: s.workspace || '' } : await api.setConfig({ workspace: s.workspace || '' });
+  state.config = NESTED_PANEL_SESSION_ID ? { ...state.config, workspace: s.workspace || '' } : await api.setConfig({ workspace: s.workspace || '' });
   if (!isCurrent() || state.currentSession?.id !== s.id) return;
 
   const runCtx = getRunCtx(s.id);
   syncCurrentSessionAgentUi(s);
+  syncAgentQuestionSurfaceForSession(s.id);
   if (runCtx) bindActiveRunUi(s.id);
   else showTyping(false);
-  await renderRightSidebarReview({ force: true });
+  if (!NESTED_PANEL_SESSION_ID) await renderRightSidebarReview({ force: true });
   renderModelBadge();
   updateTaskBar();
   updateSendState();
   renderSessionList();
   window.YanPromptSuggestions?.onSessionOpened?.(state.currentSession);
-  void syncNestedStartGate();
+  if (NESTED_PANEL_SESSION_ID) await syncNestedStartGate();
+  else void syncNestedStartGate();
+  void maybeAutoStartHandoff(s).catch(error => console.error('[handoff-auto-start]', error));
+}
+
+// A handoff task is created with one host-authored switch notice. The first
+// time it is opened, Yan confirms continuation in a single automatic turn.
+// autoStartedAt is persisted before the run so a renderer reload cannot replay it.
+async function maybeAutoStartHandoff(session) {
+  const handoff = session?.handoff;
+  if (!session?.id || !handoff || handoff.autoStart !== true || handoff.autoStartedAt) return false;
+  if (NESTED_PANEL_SESSION_ID || state.currentSession?.id !== session.id) return false;
+  if (handoffAutoStarts.has(session.id)) return false;
+  if (isSessionExecutionActive(session.id) || !canStartRun()) return false;
+  handoffAutoStarts.add(session.id);
+  try {
+    const intentId = String(handoff.autoIntentId || '');
+    const messages = Array.isArray(session.messages) ? session.messages : [];
+    const seededIndex = intentId
+      ? messages.findIndex(message => message?.role === 'user' && String(message.intentId || '') === intentId)
+      : -1;
+    if (seededIndex < 0) return false;
+    if (messages.slice(seededIndex + 1).some(message => message?.role === 'assistant')) {
+      handoff.autoStartedAt = Date.now();
+      await saveCurrentSession(session);
+      return false;
+    }
+    const model = normalizeModelSelectionSnapshot(getAgentModelSelection(session));
+    if (!model.modelId) {
+      toast('已切换到新会话；选择模型后会自动发送接续确认');
+      return false;
+    }
+    handoff.autoStartedAt = Date.now();
+    await saveCurrentSession(session);
+    const result = await submitMessage(String(messages[seededIndex].content || handoff.prompt || ''), [], [], {
+      session,
+      intentId,
+      handoffAuto: true
+    });
+    if (result && result.ok === false) {
+      // A transient busy/model state must not burn the one automatic turn.
+      delete handoff.autoStartedAt;
+      await saveCurrentSession(session).catch(() => {});
+      if (result.error === 'model_required') toast('已切换到新会话；选择模型后会自动发送接续确认');
+    }
+    return true;
+  } finally {
+    handoffAutoStarts.delete(session.id);
+  }
 }
 
 function nestedStartGateElement() { return $('#nestedStartGate'); }
@@ -2041,8 +2168,7 @@ function hideNestedStartGate() {
 // the only way to start it, so the delegated task never reaches the model until
 // the user has confirmed the model (or deliberately kept the default).
 async function syncNestedStartGate() {
-  const targetId = NESTED_WINDOW_SESSION_ID
-    || (state.currentSession?.nested?.parentId ? state.currentSession.id : '');
+  const targetId = NESTED_PANEL_SESSION_ID;
   if (!targetId || !api.nestedStart) { hideNestedStartGate(); return; }
   try {
     const payload = await api.nestedState(targetId);
@@ -2072,7 +2198,7 @@ async function confirmNestedStart() {
   if (modelPickerSaving) { toast('模型正在保存，请稍候'); return; }
   const button = $('#nestedStartConfirm');
   if (button?.disabled) return;
-  const sessionId = NESTED_WINDOW_SESSION_ID || state.currentSession?.id || '';
+  const sessionId = NESTED_PANEL_SESSION_ID || state.currentSession?.id || '';
   const prompt = getComposerText().trim() || gate.prompt;
   if (button) { button.disabled = true; button.textContent = '正在开始…'; }
   try {
@@ -2138,24 +2264,30 @@ const MESSAGE_RENDER_CHUNK = 10;
 let historyPrependToken = 0;
 let stopSessionEntryFollow = null;
 
-function followSessionEntryBottom() {
+function followSessionEntryBottom(restoreLayout = null) {
   stopSessionEntryFollow?.();
   const sc = $('#chatScroll');
   const wrap = $('#messages');
   if (!sc || !wrap) return;
   const sessionId = currentChatSessionId();
   let frame = 0;
+  let settleTimer = 0;
   const schedule = () => {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (sessionId !== currentChatSessionId()) { stop(); return; }
-      scrollChatToBottom({ instant: true, force: true });
+      if (restoreLayout) {
+        restoreLayout();
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(stop, 250);
+      } else scrollChatToBottom({ instant: true, force: true });
     });
   };
   const observer = new ResizeObserver(schedule);
   const stop = () => {
     observer.disconnect();
+    clearTimeout(settleTimer);
     if (frame) cancelAnimationFrame(frame);
     sc.removeEventListener('wheel', stop);
     sc.removeEventListener('touchstart', stop);
@@ -2235,6 +2367,16 @@ function decorateScheduledRunMessage(element, message, { live = false } = {}) {
   if (live) scrollChatToBottom();
 }
 
+function decorateHandoffOriginMessage(element, message) {
+  const origin = message?.handoffOrigin;
+  if (!element || !origin || typeof origin !== 'object') return;
+  const from = String(origin.from || 'Yan').trim() || 'Yan';
+  const label = document.createElement('div');
+  label.className = 'handoff-origin-label';
+  label.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="badge-terminal"><path d="M12 2.5L14.4 4.1L17.2 4.1L18.2 6.7L20.6 8.1L20.2 10.9L21.5 13.3L19.9 15.7L19.1 18.4L16.4 18.9L14.6 21L12 19.9L9.4 21L7.6 18.9L4.9 18.4L4.1 15.7L2.5 13.3L3.8 10.9L3.4 8.1L5.8 6.7L6.8 4.1L9.6 4.1Z"/><path d="M8 9.5L10.5 12L8 14.5M12.5 15H16"/></svg><span>由 ${escapeHtml(from)} 从另一个聊天发送</span>`;
+  element.parentNode?.insertBefore(label, element);
+}
+
 function buildHistoryMessageElement(message, index) {
   
   // Child reports and background-Bash completions are host input, not something
@@ -2260,6 +2402,7 @@ function buildHistoryMessageElement(message, index) {
   }
   if (element && message.scheduledTask) appendScheduledTaskCard(element, message.scheduledTask);
   if (element && message.role === 'user' && message.scheduledRunAt) decorateScheduledRunMessage(element, message);
+  if (element && message.role === 'user' && message.handoffOrigin) decorateHandoffOriginMessage(element, message);
   return element;
 }
 
@@ -2677,9 +2820,16 @@ function renderTurnScaleNavigation() {
     button.addEventListener('focus', () => showTurnScalePreview(turn));
     button.addEventListener('click', () => {
       if (!turn?.userEl) return;
+      // The scale lives outside chatScroll, so its clicks don't cancel the
+      // session-entry ResizeObserver or pause live output like a wheel gesture.
+      stopSessionEntryFollow?.();
+      cancelChatScrollRestore();
+      chatAutoFollowBySession.set(currentChatSessionId(), false);
+      syncChatAutoFollowUi();
+      const rect = scroller.getBoundingClientRect();
       scroller.scrollTo({
-        top: Math.max(0, turn.userEl.offsetTop - scroller.clientHeight * 0.35),
-        behavior: 'smooth'
+        top: scroller.scrollTop + (turn.userEl.getBoundingClientRect().top - rect.top) * scroller.offsetHeight / rect.height - scroller.clientHeight * 0.35,
+        behavior: 'instant'
       });
     });
   });
@@ -2956,17 +3106,17 @@ function syncSidebarAccessibility() {
   rightSidebarFocusButton?.toggleAttribute('disabled', rightSidebarFocusUnavailable);
   rightSidebarFocusButton?.setAttribute('aria-disabled', String(rightSidebarFocusUnavailable));
   syncRightDock();
+  window.YanRunningMainSessions?.sync();
 }
 
 // The right dock replaces the old floating toggle: panel tools joined in
 // a pill plus a circular close button that only exists while a tab is open.
-// Tabs that represent real content: the Agent's own browser tab and a blank
-// "新标签页" placeholder are not counted on the closed-panel launcher.
+// Count real pages, including Agent pages, but not blank placeholders.
 function countSidePanelContentTabs() {
   return visibleRightSidebarTabs().filter(tab => {
     if (tab.type !== 'browser') return true;
-    if (tab.agentOwned === true) return false;
-    return !!getBrowserTabController(tab.id)?.currentUrl;
+    const controller = getBrowserTabController(tab.id);
+    return !!(controller?.currentUrl || controller?.pendingNavigation?.url);
   }).length;
 }
 
@@ -3018,9 +3168,9 @@ function currentRightSidebarTaskId() {
 
 function rightSidebarTabBelongsToCurrentTask(tab) {
   if (!tab) return false;
-  const ownerSessionId = String(tab.ownerSessionId || '');
+  const ownerSessionId = String(tab.panelOwnerSessionId || tab.ownerSessionId || '');
   if (ownerSessionId && ownerSessionId !== currentRightSidebarTaskId()) return false;
-  if (tab.type === 'browser' && tab.agentOwned && !browserTabMatchesScope(tab)) return false;
+  if (tab.type === 'browser' && tab.agentOwned && !tab.panelOwnerSessionId && !browserTabMatchesScope(tab)) return false;
   return true;
 }
 
@@ -3031,7 +3181,7 @@ function visibleRightSidebarTabs() {
 function rightSidebarPanelId(tab) {
   if (!tab) return '';
   // Browser panels are created per tab id; the remaining tools share one panel.
-  if (tab.type === 'browser') return `rs-${tab.id}`;
+  if (tab.type === 'browser' || tab.type === 'nested-session') return `rs-${tab.id}`;
   return `rs-${tab.type}`;
 }
 
@@ -3091,12 +3241,7 @@ function switchRightSidebarTask(previousSessionId, nextSessionId, { preserveFull
     });
   }
   const saved = next ? rightSidebarTaskUi.get(next) : null;
-  activeRightSidebarTab = findRightSidebarTabForUi(saved)?.id || null;
-  // Rendering may rebuild project-file tabs, so retry the saved tab identity
-  // once the task's own file tabs exist again.
-  renderRightSidebarTabs();
-  if (!activeRightSidebarTab) activeRightSidebarTab = findRightSidebarTabForUi(saved)?.id || null;
-  if (!activeRightSidebarTab) activeRightSidebarTab = visibleRightSidebarTabs()[0]?.id || null;
+  activeRightSidebarTab = findRightSidebarTabForUi(saved)?.id || visibleRightSidebarTabs()[0]?.id || null;
 
   // Full-screen belongs to the task, not the window. Restore it only when this
   // task has a panel tab (or the Agent canvas) to fill; a regular task switch
@@ -3301,7 +3446,7 @@ async function refreshScheduledTasks() {
   try {
     scheduledTasks = await api.listScheduledTasks() || [];
   } catch {
-    scheduledTasks = [];
+    return; // Keep the last known associations on a transient IPC failure.
   }
   renderScheduledTaskSidebar();
 }
@@ -3325,12 +3470,13 @@ function renderScheduledTaskSidebar() {
     row.tabIndex = 0;
     row.title = task.description || task.title || '';
     row.innerHTML = `<span class="scheduled-task-item-title">${escapeHtml(task.title || task.description || '定时任务')}</span><button class="task-bar-icon-btn scheduled-task-item-more" type="button" data-scheduled-task-menu="${escapeAttr(task.id)}" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" title="更多操作"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`;
-    const open = () => { void openScheduledTaskSession(task); };
+    const open = () => { void openScheduledTask(task); };
     row.addEventListener('click', event => {
       if (event.target.closest('.scheduled-task-item-more')) return;
       open();
     });
     row.addEventListener('keydown', event => {
+      if (event.target !== row) return;
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       open();
@@ -3346,6 +3492,7 @@ function updateScheduledTaskActivity() {
   document.querySelectorAll('.scheduled-task-item').forEach(row => {
     const running = row.dataset.runStatus === 'running' || isSessionRunning(row.dataset.sessionId);
     row.classList.toggle('running', running);
+    row.classList.toggle('is-unread', !!window.YanTaskMenu?.isUnread?.(row.dataset.sessionId));
     row.setAttribute('aria-busy', String(running));
     const spinner = row.querySelector('.session-spinner');
     if (running && !spinner) {
@@ -3380,6 +3527,78 @@ async function restoreMainSessionAfterScheduledView() {
   } finally {
     restoringMainSession = false;
   }
+}
+
+const scheduledTaskSessionOpens = new Map();
+
+// A task created by the agent starts without a session. Opening it must show
+// the normal right-side task page, not the edit dialog: create the task
+// session once, attach it to the existing task, and never create a duplicate
+// scheduled task.
+async function ensureScheduledTaskSession(task) {
+  if (!task?.id) return;
+  if (task.sessionId) return openScheduledTaskSession(task);
+  const key = String(task.id);
+  if (scheduledTaskSessionOpens.has(key)) return scheduledTaskSessionOpens.get(key);
+  const promise = (async () => {
+    let session = null;
+    try {
+      session = await api.createSession(true, task.workspace || '');
+      if (!session?.id) throw new Error('无法创建任务会话');
+      const now = Date.now();
+      const description = String(task.description || task.title || '').trim();
+      const title = String(task.title || description || '定时任务');
+      const pinned = normalizeModelSelectionSnapshot(task.modelSelection || {});
+      const fallback = pinned.modelId ? pinned : normalizeModelSelectionSnapshot(getAgentModelSelection(null));
+      session.title = title;
+      session.workspace = task.workspace || session.workspace || '';
+      session.messages = [
+        { role: 'user', content: description, ts: now },
+        {
+          role: 'assistant',
+          content: `你的定时任务：${title}已建好。`,
+          ts: now + 1,
+          scheduledTask: { id: task.id, title }
+        }
+      ];
+      session.modelSelection = {
+        providerId: fallback.providerId || '',
+        supplierId: fallback.supplierId || '',
+        modelId: fallback.modelId || '',
+        modelType: 'text',
+        name: fallback.name || fallback.modelId || '',
+        capabilities: {}
+      };
+      session.reasoningMode = task.effort || 'medium';
+      session.scheduledTaskId = task.id;
+      const saved = await api.saveSession(session);
+      if (saved && saved.ok === false) throw new Error(saved.error || '保存任务会话失败');
+      // A scheduled run may have attached its own session while this page was
+      // being prepared. Reuse that authoritative session instead of leaving a
+      // duplicate task session behind.
+      const current = await api.getScheduledTask(task.id).catch(() => null);
+      if (current?.sessionId && current.sessionId !== session.id) {
+        await api.deleteSession(session.id, true).catch(() => {});
+        return openScheduledTaskSession(current);
+      }
+      task.sessionId = session.id;
+      await api.updateScheduledTask(task.id, { sessionId: session.id });
+      await refreshScheduledTasks();
+      await refreshSessions();
+      await openScheduledTaskSession(task);
+    } catch (error) {
+      if (session?.id) await api.deleteSession(session.id, true).catch(() => {});
+      toast(`打开定时任务失败：${error?.message || error}`);
+    }
+  })().finally(() => scheduledTaskSessionOpens.delete(key));
+  scheduledTaskSessionOpens.set(key, promise);
+  return promise;
+}
+
+async function openScheduledTask(task) {
+  if (!task?.id) return;
+  if (task.sessionId) return openScheduledTaskSession(task);
+  return ensureScheduledTaskSession(task);
 }
 
 async function openScheduledTaskSession(task) {
@@ -3573,6 +3792,7 @@ function renderScheduledWorkspaceChoices() {
   const query = String(search?.value || '').trim().toLocaleLowerCase();
   const groups = new Map();
   for (const session of state.sessions || []) {
+    if (session.nested?.parentId || session.nestedWorkspace) continue;
     const workspace = String(session.workspace || '').trim();
     if (!workspace) continue;
     const key = workspaceGroupKey(workspace);
@@ -3922,7 +4142,13 @@ async function runScheduledTask(taskInput, { scheduledAt = Date.now(), trigger =
     session.title = task.title || deriveTitle(task.description);
     session.workspace = task.workspace || session.workspace || '';
     session.scheduledTaskId = task.id;
-    session.modelSelection = normalizeModelSelectionSnapshot(task.modelSelection || session.modelSelection || getAgentModelSelection());
+    // A task created by the agent intentionally has no pinned model. Fall back
+    // to the current default at run time instead of failing with model_required.
+    const pinnedModel = normalizeModelSelectionSnapshot(task.modelSelection || {});
+    const fallbackModel = normalizeModelSelectionSnapshot(
+      session.modelSelection?.modelId ? session.modelSelection : getAgentModelSelection(null)
+    );
+    session.modelSelection = pinnedModel.modelId ? pinnedModel : fallbackModel;
     session.reasoningMode = task.effort || session.reasoningMode || 'medium';
     if (createdSession) {
       await api.updateScheduledTask(taskId, { sessionId: session.id }).catch(() => {});
@@ -4254,6 +4480,255 @@ document.addEventListener('keydown', event => {
   closeScheduledFilterMenu({ restoreFocus: true });
 });
 
+let selectedLibraryAgentId = '';
+let removingLibraryAgent = false;
+let agentLibraryView = 'prompt';
+$('#agentLibraryToggleView')?.addEventListener('click', () => {
+  agentLibraryView = agentLibraryView === 'prompt' ? 'tools' : 'prompt';
+  renderAgentLibraryDetail();
+});
+
+$('#agentLibraryEditPrompt')?.addEventListener('click', async () => {
+  const agent = (state.config?.customAgents || []).find(agent => agent.id === selectedLibraryAgentId);
+  if (!agent) return;
+  const button = $('#agentLibraryEditPrompt');
+  button.disabled = true;
+  try {
+    await api.revealCustomAgentPrompt(agent.id);
+  } catch (error) {
+    toast(`定位提示词文件失败：${error.message || error}`);
+  } finally { button.disabled = false; }
+});
+
+let agentToolsDraft = null;
+let agentToolsTab = 'tools';
+
+function agentToolsRowHtml(row, kind, checked) {
+  const disabled = row.selectable === false;
+  const description = row.unavailableReason || row.description || '暂无介绍';
+  return `<article class="agent-tools-row${disabled ? ' is-disabled' : ''}" data-tool-kind="${kind}" data-tool-id="${escapeAttr(row.id)}"><div class="agent-tools-copy"><span class="agent-tools-name" title="${escapeAttr(row.name || row.id)}">${escapeHtml(row.name || row.id)}</span><p class="agent-tools-desc" title="${escapeAttr(description)}">${escapeHtml(description)}</p></div><input class="switch" type="checkbox" role="switch" aria-label="${escapeAttr(`启用 ${row.name || row.id}`)}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}></article>`;
+}
+
+function normalizeAgentMcpToolId(serverId, name) {
+  const raw = String(name || '').trim().replace(/^opencode[._]/, '').replace(/\./g, '_');
+  if (!raw) return '';
+  const id = String(serverId || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return raw === id || raw.startsWith(`${id}_`) ? raw : `${id}_${raw}`;
+}
+
+function renderAgentToolsDialog() {
+  if (!agentToolsDraft) return;
+  $$('#agentToolsDialog [data-agent-tools-tab]').forEach(tab => {
+    const active = tab.dataset.agentToolsTab === agentToolsTab;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
+  const panel = $('#agentToolsPanel');
+  if (agentToolsTab === 'mcp') {
+    panel.innerHTML = agentToolsDraft.catalog.mcpServers.map(server => {
+      const selectedCount = server.tools.filter(tool => agentToolsDraft.tools.has(tool.id)).length;
+      const description = server.selectable !== false && selectedCount > 0 && selectedCount < server.tools.length
+        ? `已启用 ${selectedCount}/${server.tools.length} · ${server.description}`
+        : server.description;
+      return agentToolsRowHtml({ ...server, description }, 'mcp', selectedCount > 0);
+    }).join('') || '<p class="agent-tools-empty">暂无 MCP</p>';
+  } else {
+    panel.innerHTML = agentToolsDraft.catalog.tools.map(row => agentToolsRowHtml(row, 'tool', agentToolsDraft.tools.has(row.id))).join('') || '<p class="agent-tools-empty">暂无工具</p>';
+  }
+}
+
+// External MCPs may never have been connected during this app run, so their
+// cached tool list can be empty. Probe them through the existing MCP runtime,
+// then persist the metadata so the next open is instant.
+async function hydrateAgentToolsCatalog(draft) {
+  const pending = draft.catalog.mcpServers.filter(server => !server.selectable && !server.builtin && !server.systemManaged && server.available !== false);
+  if (!pending.length) return;
+  for (const server of pending) server.unavailableReason = '正在读取工具目录…';
+  renderAgentToolsDialog();
+  let changed = false;
+  await Promise.all(pending.map(async server => {
+    try {
+      const result = await api.mcpTools(server.id);
+      const rows = Array.isArray(result?.tools) ? result.tools : [];
+      if (!rows.length) { server.unavailableReason = result?.error || '工具目录为空'; return; }
+      const seen = new Set();
+      server.tools = rows.map(row => {
+        const id = normalizeAgentMcpToolId(server.id, row?.name);
+        if (!id || seen.has(id)) return null;
+        seen.add(id);
+        return { id, name: String(row.name || id), description: String(row.description || '').trim() || '暂无介绍', selected: draft.tools.has(id) };
+      }).filter(Boolean);
+      server.selectable = server.tools.length > 0;
+      server.unavailableReason = server.selectable ? '' : '工具目录为空';
+      changed = changed || server.selectable;
+      void api.cacheMcpTools(server.id, rows.map(row => ({ name: row.name, description: row.description }))).catch(() => {});
+    } catch (error) {
+      server.unavailableReason = error.message || String(error);
+    }
+  }));
+  if (!changed || agentToolsDraft !== draft) return;
+  const hydratedIds = new Set(draft.catalog.mcpServers.flatMap(server => server.tools.map(tool => tool.id)));
+  draft.catalog.tools = draft.catalog.tools.filter(row => !hydratedIds.has(row.id));
+  if (!draft.dirty) {
+    const tools = new Set();
+    for (const row of draft.catalog.tools) if (row.selected) tools.add(row.id);
+    for (const server of draft.catalog.mcpServers) for (const tool of server.tools) if (tool.selected) tools.add(tool.id);
+    draft.tools = tools;
+  } else {
+    for (const server of draft.catalog.mcpServers) for (const tool of server.tools) tool.selected = draft.tools.has(tool.id);
+  }
+  renderAgentToolsDialog();
+}
+
+async function openAgentToolsDialog() {
+  const agent = (state.config?.customAgents || []).find(agent => agent.id === selectedLibraryAgentId);
+  if (!agent) return;
+  const dialog = $('#agentToolsDialog');
+  const confirm = $('#agentToolsConfirmBtn');
+  confirm.disabled = true;
+  agentToolsTab = 'tools';
+  try {
+    const catalog = await api.getCustomAgentToolCatalog(agent.id);
+    const tools = new Set();
+    for (const row of catalog.tools) if (row.selected) tools.add(row.id);
+    for (const server of catalog.mcpServers) for (const tool of server.tools) if (tool.selected) tools.add(tool.id);
+    agentToolsDraft = { agentId: agent.id, tools, catalog, dirty: false };
+    renderAgentToolsDialog();
+    if (!dialog.open) dialog.showModal();
+    void hydrateAgentToolsCatalog(agentToolsDraft);
+  } catch (error) {
+    toast(`读取工具目录失败：${error.message || error}`, { error: true });
+  } finally { confirm.disabled = false; }
+}
+
+function closeAgentToolsDialog() {
+  const dialog = $('#agentToolsDialog');
+  if (dialog?.open) dialog.close();
+  agentToolsDraft = null;
+}
+
+$('#agentLibraryEditTools')?.addEventListener('click', () => { void openAgentToolsDialog(); });
+$('#agentToolsCloseBtn')?.addEventListener('click', closeAgentToolsDialog);
+$('#agentToolsCancelBtn')?.addEventListener('click', closeAgentToolsDialog);
+$('#agentToolsDialog')?.addEventListener('close', () => { agentToolsDraft = null; });
+
+$('#agentToolsDialog')?.addEventListener('click', event => {
+  const tab = event.target.closest('[data-agent-tools-tab]');
+  if (!tab) return;
+  agentToolsTab = tab.dataset.agentToolsTab;
+  renderAgentToolsDialog();
+});
+
+$('#agentToolsPanel')?.addEventListener('change', event => {
+  const input = event.target.closest('.switch');
+  const row = input?.closest('.agent-tools-row');
+  if (!input || !row || !agentToolsDraft) return;
+  if (row.dataset.toolKind === 'mcp') {
+    const server = agentToolsDraft.catalog.mcpServers.find(item => item.id === row.dataset.toolId);
+    if (!server) return;
+    for (const tool of server.tools) {
+      if (input.checked) agentToolsDraft.tools.add(tool.id);
+      else agentToolsDraft.tools.delete(tool.id);
+    }
+  } else if (input.checked) agentToolsDraft.tools.add(row.dataset.toolId);
+  else agentToolsDraft.tools.delete(row.dataset.toolId);
+  agentToolsDraft.dirty = true;
+});
+
+$('#agentToolsConfirmBtn')?.addEventListener('click', async () => {
+  const draft = agentToolsDraft;
+  if (!draft) return;
+  const button = $('#agentToolsConfirmBtn');
+  button.disabled = true;
+  try {
+    state.config = await api.updateCustomAgentTools(draft.agentId, [...draft.tools]);
+    closeAgentToolsDialog();
+    renderAgentLibrarySidebar();
+    window.YanAgentPresets?.sync();
+    toast('工具暴露已更新');
+  } catch (error) {
+    toast(`保存工具暴露失败：${error.message || error}`, { error: true });
+  } finally { button.disabled = false; }
+});
+
+function renderAgentLibraryDetail() {
+  const agent = (state.config?.customAgents || []).find(agent => agent.id === selectedLibraryAgentId);
+  if (!agent) selectedLibraryAgentId = '';
+  $('#agentLibraryDetail').classList.toggle('hidden', !agent);
+  $('#pageAgentLibrary .workbench-empty-stage').classList.toggle('hidden', !!agent);
+  $('#agentLibraryName').textContent = agent?.name || '';
+  $('#agentLibraryDescription').textContent = agent?.description || '';
+  $('#agentLibraryContent').classList.toggle('hidden', !agent);
+  $('#agentLibraryPrompt').innerHTML = agent ? renderMarkdown(agent.systemPrompt || '', { softBreaks: true }) : '';
+  const toolsView = agentLibraryView === 'tools';
+  $('#agentLibraryPromptTitle').textContent = toolsView ? '工具暴露' : '系统提示词';
+  $('#agentLibraryToggleView').textContent = toolsView ? '系统提示词' : '工具暴露';
+  $('#agentLibraryPrompt').classList.toggle('hidden', toolsView);
+  $('#agentLibraryTools').classList.toggle('hidden', !toolsView);
+  if (agent && toolsView) void window.YanAgentLibraryTools.render(agent);
+}
+
+$('#agentLibraryCloseDetail')?.addEventListener('click', () => {
+  const previous = selectedLibraryAgentId;
+  if (!previous) return;
+  selectedLibraryAgentId = '';
+  renderAgentLibrarySidebar();
+  $(`#agentLibraryList .agent-library-row[data-agent-id="${previous}"]`)?.focus();
+});
+
+$('#agentLibraryRemove')?.addEventListener('click', async () => {
+  if (removingLibraryAgent) return;
+  const agent = (state.config?.customAgents || []).find(agent => agent.id === selectedLibraryAgentId);
+  if (!agent) return;
+  removingLibraryAgent = true;
+  $('#agentLibraryRemove').disabled = true;
+  try {
+    if (!await requestGenericConfirmation({ title: `移除「${agent.name}」？`, description: '一旦删除，该智能体将永不可找回。使用该模式的历史会话将自动切换至标准模式。', confirmLabel: '移除', danger: true })) return;
+    state.config = await api.removeCustomAgent(agent.id);
+    if (state.currentSession?.agentPreset === agent.id) state.currentSession.agentPreset = 'standard';
+    for (const session of state.sessions) if (session.agentPreset === agent.id) session.agentPreset = 'standard';
+    selectedLibraryAgentId = '';
+    renderAgentLibrarySidebar();
+    window.YanAgentPresets?.sync();
+    toast('智能体已移除');
+  } catch (error) { toast(`移除失败：${error.message || error}`); }
+  finally { removingLibraryAgent = false; $('#agentLibraryRemove').disabled = false; }
+});
+
+function renderAgentLibrarySidebar() {
+  const list = $('#agentLibraryList');
+  if (!list) return;
+  const agents = Array.isArray(state.config?.customAgents) ? state.config.customAgents : [];
+  list.innerHTML = agents.filter(agent => /^custom-[a-z0-9][a-z0-9-]{0,55}$/.test(agent?.id || ''))
+    .map(agent => `<div class="agent-library-row" role="listitem" data-agent-id="${escapeAttr(agent.id)}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="planet"><path d="M19 12C19 15.866 15.866 19 12 19C8.134 19 5 15.866 5 12C5 8.134 8.134 5 12 5C15.866 5 19 8.134 19 12ZM5.0002 12.0505C2.8253 13.4478 1.7403 14.762 2.0528 15.6205C2.6195 17.1774 7.5324 16.8186 13.0261 14.8191C18.5198 12.8195 22.5139 9.9364 21.9472 8.3795C21.6347 7.521 19.9589 7.2117 17.3946 7.5393" fill="none"/></svg><span>${escapeHtml(agent.name)}</span></div>`).join('');
+  const visibleAgents = agents.filter(agent => /^custom-[a-z0-9][a-z0-9-]{0,55}$/.test(agent?.id || ''));
+  list.querySelectorAll('.agent-library-row').forEach((row, index) => {
+    const agent = visibleAgents[index];
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.setAttribute('aria-current', String(agent.id === selectedLibraryAgentId));
+    const select = () => {
+      selectedLibraryAgentId = agent.id;
+      list.querySelectorAll('.agent-library-row').forEach(item => item.setAttribute('aria-current', String(item === row)));
+      renderAgentLibraryDetail();
+    };
+    row.addEventListener('click', select);
+    row.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(); }
+    });
+  });
+  renderAgentLibraryDetail();
+}
+
+async function refreshAgentLibrarySidebar() {
+  window.YanAgentLibraryTools?.reset();
+  try {
+    const config = await api.getConfig();
+    state.config.customAgents = config.customAgents || [];
+    renderAgentLibrarySidebar();
+  } catch (error) { console.warn('[agent-library]', error); }
+}
+
 function showMainPage(page) {
   recordAppViewSoon();
   closeScheduledTaskRowMenu();
@@ -4274,15 +4749,21 @@ function showMainPage(page) {
   const customization = ['skills', 'mcp', 'packages', 'agents'].includes(page);
   const codeReview = page === 'code-review';
   const scheduledTasks = page === 'scheduled-tasks';
+  const agentLibrary = page === 'agent-library';
+  $('#agentLibrarySidebarPanel')?.classList.toggle('hidden', !agentLibrary);
+  if (agentLibrary) {
+    renderAgentLibrarySidebar();
+    void refreshAgentLibrarySidebar();
+  }
   $('#customizationSidebarNav').classList.toggle('hidden', !customization);
-  $('#agentSidebarNav').classList.toggle('hidden', customization || codeReview || scheduledTasks);
-  $('#sidebarTasksPanel').classList.toggle('hidden', customization || codeReview || scheduledTasks);
+  $('#agentSidebarNav').classList.toggle('hidden', customization || codeReview || scheduledTasks || agentLibrary);
+  $('#sidebarTasksPanel').classList.toggle('hidden', customization || codeReview || scheduledTasks || agentLibrary);
   $('#scheduledTasksSidebarPanel')?.classList.toggle('hidden', !scheduledTasks);
   $('#scheduledTasksFilterBtn')?.classList.toggle('hidden', !scheduledTasks);
   if (!scheduledTasks) closeScheduledFilterMenu();
   $('#codeReviewSidebarPanel')?.classList.toggle('hidden', !codeReview);
-  $('.sidebar-brand-name').textContent = customization ? '扩展' : codeReview ? '代码审查' : scheduledTasks ? '定时任务' : 'Yan Agent';
-  $('.sidebar-brand').setAttribute('aria-label', customization ? '扩展' : codeReview ? '代码审查' : scheduledTasks ? '定时任务' : 'Yan Agent');
+  $('.sidebar-brand-name').textContent = customization ? '扩展' : codeReview ? '代码审查' : scheduledTasks ? '定时任务' : agentLibrary ? '智能体库' : 'Yan Agent';
+  $('.sidebar-brand').setAttribute('aria-label', customization ? '扩展' : codeReview ? '代码审查' : scheduledTasks ? '定时任务' : agentLibrary ? '智能体库' : 'Yan Agent');
   $$('.app-rail-button[data-nav]').forEach(btn => {
     const active = btn.dataset.nav === (page === 'chat' ? 'tasks' : ['skills', 'mcp', 'packages', 'agents'].includes(page) ? 'plugins' : page);
     btn.classList.toggle('active', active);
@@ -4292,6 +4773,7 @@ function showMainPage(page) {
   const scheduledSessionView = page === 'scheduled-tasks' && scheduledTaskViewOpen;
   $('#pageChat').classList.toggle('hidden', page !== 'chat' && !scheduledSessionView);
   $('#pageCodeReview')?.classList.toggle('hidden', !codeReview);
+  $('#pageAgentLibrary')?.classList.toggle('hidden', !agentLibrary);
   $('#pageScheduledTasks')?.classList.toggle('hidden', !scheduledTasks || scheduledSessionView);
   $('#pagePlugins').classList.toggle('hidden', !['skills', 'mcp', 'packages', 'agents'].includes(page));
   $$('[data-plugin-page]').forEach(button => {
@@ -5685,16 +6167,16 @@ function appendMessage(role, content, attachments = [], animate = true, msgIndex
 
   if (role === 'assistant') {
     const body = el.querySelector('.msg-body');
+    body.dataset.playbackSession = currentChatSessionId();
     if (agentRun) {
       renderAgentRunBody(body, {
         ...agentRun,
         durationMs: agentRun.durationMs ?? duration ?? null
       }, content);
       renderDirectMediaAssets(body, media);
-    } else if (media) {
-      renderDirectMediaMessage(body, media, content);
-    } else if (content) {
-      body.appendChild(buildTextRoundElement(content));
+    } else if (media || content) {
+      renderDirectMediaMessage(body, media, window.YanPreviewPlayback.visibleText(content));
+      window.YanPreviewPlayback.bind(body, content, body.dataset.playbackSession, currentChatSessionId);
     }
   }
 
@@ -5764,7 +6246,8 @@ async function handleMessageAction(action, el) {
 
   if (action === 'copy') {
     try {
-      await navigator.clipboard.writeText(msg.content || '');
+      const text = msg.content || '';
+      await navigator.clipboard.writeText(msg.role === 'assistant' ? window.YanPreviewPlayback.visibleText(text) : text);
       toast('已复制到剪贴板');
     } catch { toast('复制失败'); }
   } else if (action === 'edit') {
@@ -6032,6 +6515,8 @@ function pauseChatAutoFollowFromWheel(event) {
 function resumeChatAutoFollow() {
   const sessionId = currentChatSessionId();
   if (!sessionId) return;
+  stopSessionEntryFollow?.();
+  cancelChatScrollRestore();
   chatAutoFollowBySession.set(sessionId, true);
   syncChatAutoFollowUi(sessionId);
   scrollChatToBottom({ instant: true, force: true });
@@ -6064,6 +6549,14 @@ const chatScrollPositions = new Map();
 let chatScrollRestorePending = false;
 let chatScrollRestoring = false;
 let chatScrollRestoreTimer = 0;
+let chatScrollRestoreGeneration = 0;
+
+function cancelChatScrollRestore() {
+  chatScrollRestoreGeneration++;
+  clearTimeout(chatScrollRestoreTimer);
+  chatScrollRestorePending = false;
+  chatScrollRestoring = false;
+}
 
 function captureChatScrollPosition() {
   const sc = $('#chatScroll');
@@ -6087,6 +6580,7 @@ function restoreChatScrollPosition() {
   if (!sc || !sessionId || !chatScrollRestorePending) return;
   if ($('#pageChat')?.classList.contains('hidden')) return;
   const saved = chatScrollPositions.get(sessionId);
+  const generation = ++chatScrollRestoreGeneration;
   chatScrollRestorePending = false;
   if (!saved) return;
   const apply = () => {
@@ -6097,6 +6591,8 @@ function restoreChatScrollPosition() {
   chatScrollRestoring = true;
   if (chatScrollRestoreTimer) clearTimeout(chatScrollRestoreTimer);
   requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (generation !== chatScrollRestoreGeneration) return;
+    if (sessionId !== currentChatSessionId() || $('#pageChat')?.classList.contains('hidden')) { chatScrollRestoring = false; return; }
     apply();
     // Composer-inset and wallpaper layout observers can still move the
     // scroller one frame later; hold the restored offset through them.
@@ -7294,6 +7790,8 @@ function syncQueuedTurnUi() {
         .join(' · ')
     : '';
   host.title = detail || '排队对话';
+  const label = host.querySelector('.queued-turn-label');
+  if (label) label.textContent = queued?.text || detail || '排队对话';
   host.setAttribute('aria-label', detail ? `排队对话：${detail}` : '排队对话');
 }
 
@@ -7345,6 +7843,11 @@ function buildGuidanceText(payload = {}, workspace = '') {
 
 async function submitComposerFollowUp() {
   if (hasPendingAttachments()) return;
+  const owner = getRunCtx(state.currentSession?.id);
+  if (owner?.queuedIntentId && !owner.startAcknowledged) {
+    toast('上一条消息正在送达，输入已保留');
+    return;
+  }
   if (state.config?.general?.followUpMode !== 'guide') return queueCurrentComposerTurn();
   const session = state.currentSession;
   const run = getRunCtx(session?.id);
@@ -7406,11 +7909,11 @@ async function guideCurrentQueuedTurn() {
   }
 }
 
-function queueCurrentComposerTurn(payload = null) {
+function queueCurrentComposerTurn(payload = null, dispatchWhenIdle = false) {
   const sessionId = String(state.currentSession?.id || '');
   const runCtx = getRunCtx(sessionId);
-  if (!sessionId || !runCtx || runCtx.shouldAbort) return false;
-  if (payload && state.queuedTurns.has(sessionId)) return false;
+  if (!sessionId || (!runCtx && !dispatchWhenIdle) || runCtx?.shouldAbort) return false;
+  if ((payload || dispatchWhenIdle) && state.queuedTurns.has(sessionId)) return false;
   if (!payload) {
     syncComposerSkillsFromDom();
     syncComposerSubagentsFromDom();
@@ -7428,6 +7931,7 @@ function queueCurrentComposerTurn(payload = null) {
   const queuedTurn = {
     id: queuedId,
     sessionRef: state.currentSession,
+    refreshSession: dispatchWhenIdle,
     text,
     attachments,
     skillCalls,
@@ -7451,8 +7955,12 @@ function queueCurrentComposerTurn(payload = null) {
       workMode: modelSelection.modelType || 'text',
     }
   }).then(result => {
-    if (!result?.ok) console.warn('[yan-core] queued intent persistence failed:', result?.error || 'unknown error');
-  }).catch(error => console.warn('[yan-core] queued intent persistence failed:', error));
+    if (!result?.ok) throw new Error(result?.error || '消息排队失败');
+    if (dispatchWhenIdle) scheduleQueuedTurnDispatch(queuedTurn.sessionRef);
+  }).catch(error => {
+    console.warn('[yan-core] queued intent persistence failed:', error);
+    if (dispatchWhenIdle && state.currentSession?.id === sessionId) toast('排队消息保存失败，可在排队栏取回');
+  });
   if (!payload) clearComposerPayload();
   syncQueuedTurnUi();
   updateSendState();
@@ -7498,28 +8006,43 @@ function abortTask() {
   abortSessionById(sessionId);
 }
 
-// Cancel is fire-and-forget from the UI, but an unconfirmed cancel used to
-// strand the session forever (no completed event, run slot pinned). Watch the
-// result and retry once while the run is still active; the kernel-side settle
-// deadline is the final backstop.
-function dispatchRunCancel(runCtx, attempt = 1) {
-  const runId = runCtx?.runId;
-  if (!runId || typeof window.yan.openCodeCancelRun !== 'function') return;
-  const sessionId = String(runCtx.sessionId || '');
-  Promise.resolve(window.yan.openCodeCancelRun(runId))
-    .then(result => {
-      if (runCtx.shouldAbort !== true || result?.settled === true) return;
-      if (attempt < 4) {
-        setTimeout(() => {
-          if (runCtx.shouldAbort === true && state.activeRuns.has(sessionId)) {
-            dispatchRunCancel(runCtx, attempt + 1);
-          }
-        }, 2500);
-        return;
-      }
-      console.warn('[abort] cancel not confirmed for run', runId, result?.error || '');
-    })
-    .catch(error => console.warn('[abort] cancel failed:', error?.message || error));
+function consumeRunSettlement(runCtx, receipt) {
+  if (!receipt?.settled || runCtx.coreSettled || getRunCtx(runCtx.sessionId) !== runCtx) return;
+  if (receipt.completed && runCtx.receiveCompletion) {
+    runCtx.receiveCompletion({ runId: runCtx.runId, result: receipt.completed });
+  } else if (runCtx.startAcknowledged && CORE_TERMINAL_RECONCILE_LABELS[receipt.coreTurn?.status]) {
+    reconcileRunFromCoreTerminal(runCtx.runId, { payload: { turn: receipt.coreTurn } });
+  }
+}
+
+async function refreshRunSettlement(runCtx) {
+  const receipt = await api.openCodeRunSettlement(runCtx.runId);
+  consumeRunSettlement(runCtx, receipt);
+  return receipt;
+}
+
+function dispatchRunCancel(runCtx) {
+  if (!runCtx?.runId || runCtx.cancelInFlight || runCtx.coreSettled) return;
+  runCtx.cancelInFlight = true;
+  api.openCodeCancelRun(runCtx.runId).then(receipt => {
+    runCtx.cancelError = receipt.error || '';
+    runCtx.cancelAccepted = receipt.cancelRequested && !receipt.error;
+    consumeRunSettlement(runCtx, receipt);
+  }).catch(error => { runCtx.cancelError = error.message; }).finally(() => { runCtx.cancelInFlight = false; });
+  watchRunCleanup(runCtx);
+}
+
+function watchRunCleanup(runCtx) {
+  if (runCtx.cleanupTimer || !runCtx.receiveCompletion || runCtx.coreSettled) return;
+  runCtx.cleanupTimer = setTimeout(async () => {
+    runCtx.cleanupTimer = null;
+    if (getRunCtx(runCtx.sessionId) !== runCtx || runCtx.coreSettled) return;
+    try { await refreshRunSettlement(runCtx); }
+    catch (error) { runCtx.cancelError = error.message; }
+    if (getRunCtx(runCtx.sessionId) !== runCtx || runCtx.coreSettled) return;
+    if (runCtx.shouldAbort && !runCtx.cancelAccepted) dispatchRunCancel(runCtx);
+    watchRunCleanup(runCtx);
+  }, 1000);
 }
 
 // Core 终态对账兜底：正常收尾由 opencode:completed 驱动。若内核侧 Turn 已经
@@ -7561,7 +8084,9 @@ function watchCoreTerminalTurn(event) {
   markRunSettledByCoreStream(runId);
   const timer = setTimeout(() => {
     coreTerminalReconcileTimers.delete(runId);
-    reconcileRunFromCoreTerminal(runId, event);
+    const runCtx = findActiveRunByRunId(runId)?.entry?.runCtx;
+    if (runCtx?.receiveCompletion) watchRunCleanup(runCtx);
+    else if (runCtx) reconcileRunFromCoreTerminal(runId, event);
   }, CORE_TERMINAL_RECONCILE_DELAY_MS);
   coreTerminalReconcileTimers.set(runId, timer);
 }
@@ -7596,7 +8121,8 @@ function applyYanCoreEvent(event = {}) {
     // deltas immediately; a wedged/late provider must not repaint or append a
     // second answer during the reconciliation grace period.
     markRunSettledByCoreStream(turnId);
-    reconcileRunFromCoreTerminal(turnId, event);
+    if (runCtx.receiveCompletion) watchRunCleanup(runCtx);
+    else reconcileRunFromCoreTerminal(turnId, event);
     return;
   }
   if (found?.sessionId === state.currentSession?.id && (payload.contextStats || type.startsWith('context.'))) {
@@ -7618,6 +8144,7 @@ function reconcileRunFromCoreTerminal(runId, event) {
   runCtx.detachOpenCodeListeners?.();
   const reconciledError = new Error('Core 已完成任务对账，忽略迟到的 OpenCode 收尾结果。');
   reconciledError.code = 'YAN_CORE_RECONCILED';
+  const taskWillRelease = !!runCtx.rejectCompletion && !!runCtx.uiReleased;
   runCtx.rejectCompletion?.(reconciledError);
   runCtx.rejectCompletion = null;
   const payload = event?.payload && typeof event.payload === 'object' ? event.payload : {};
@@ -7639,14 +8166,17 @@ function reconcileRunFromCoreTerminal(runId, event) {
     content: `Core 对账：任务在内核侧已${label}，但收尾事件未送达，已解除会话占用。`
   });
   applyAbortRunUi(sessionId, outcome);
-  state.activeRuns.delete(String(sessionId));
-  markTaskCompletionAttention({ id: sessionId }, outcome.status === 'done'
+  if (!taskWillRelease) {
+    state.activeRuns.delete(String(sessionId));
+    runCtx.releaseUi?.();
+  }
+  markTaskCompletionAttention(runCtx.sessionRef || { id: sessionId }, outcome.status === 'done'
     ? 'completed'
     : (outcome.status === 'interrupted' ? 'paused' : 'error'));
   syncChatAutoFollowUi(currentChatSessionId());
   updateTaskBar();
   renderSessionList();
-  if (state.currentSession?.id === sessionId) {
+  if (state.currentSession?.id === sessionId && !isNestedTask(sessionId)) {
     toast(`内核侧任务已${label}（收尾事件丢失），会话已恢复可用`);
   }
   const queued = state.queuedTurns.get(String(sessionId));
@@ -7665,7 +8195,7 @@ function abortSessionById(sessionId, options = {}) {
   }
   // A nested window never owns its run. Stop through the host so the journal
   // records an explicit cancellation instead of a renderer-only abort.
-  if (NESTED_WINDOW_SESSION_ID && String(sessionId) === NESTED_WINDOW_SESSION_ID && api.nestedStop) {
+  if (NESTED_PANEL_SESSION_ID && String(sessionId) === NESTED_PANEL_SESSION_ID && api.nestedStop) {
     void api.nestedStop(String(sessionId)).catch(() => {});
   }
   const runCtx = getRunCtx(sessionId);
@@ -7696,9 +8226,7 @@ function abortSessionById(sessionId, options = {}) {
   if (contexts.includes(agentPermissionRequest?.runCtx)) {
     settleAgentPermission('deny');
   }
-  if (contexts.includes(agentQuestionRequest?.runCtx)) {
-    settleAgentQuestion({ cancelled: true }, { silent: true });
-  }
+  settleAgentQuestionsForRun(runCtx);
   if (runCtx.runId && window.yan.cancelImageGeneration) {
     window.yan.cancelImageGeneration(runCtx.runId).catch(() => {});
   }
@@ -7708,7 +8236,7 @@ function abortSessionById(sessionId, options = {}) {
   dispatchRunCancel(runCtx);
   applyAbortRunUi(sessionId, outcome);
   const timedOut = reason === 'response_timeout';
-  if (canNotifyGeneral('completion') && state.currentSession?.id === sessionId) {
+  if (!isNestedTask(sessionId) && canNotifyGeneral('completion') && state.currentSession?.id === sessionId) {
     try {
       new Notification('Yan Agent', {
         ...generalNotificationOptions(),
@@ -8050,25 +8578,79 @@ function normalizedSkillSearchText(value) {
   return result;
 }
 
-function fuzzySkillMatch(skill, query) {
-  const needle = normalizedSkillSearchText(query);
-  if (!needle) return true;
-  const haystack = normalizedSkillSearchText([
-    skill.id,
-    skill.name,
-    skill.desc,
-    ...(skill.aliases || []),
-    ...(skill.triggers || []),
-    ...(skill.composerSearch || []),
-    skill.composerGroup
-  ].join(' '));
-  if (haystack.includes(needle)) return true;
-  let cursor = 0;
-  for (const char of haystack) {
-    if (char === needle[cursor]) cursor++;
-    if (cursor === needle.length) return true;
+// Every query word must appear as a contiguous run of characters inside one
+// field. A loose subsequence scan over the whole catalog entry made `$ppt`
+// match any Skill whose description happened to contain p, p and t in order.
+const SKILL_SEARCH_FIELDS = Object.freeze([
+  { key: 'name', weight: 100 },
+  { key: 'id', weight: 60 },
+  { key: 'keywords', weight: 40 },
+  { key: 'desc', weight: 12 }
+]);
+
+function skillSearchFields(skill) {
+  const normalize = values => values
+    .map(value => normalizedSkillSearchText(value))
+    .filter(Boolean);
+  return {
+    name: normalize([skill.name]),
+    id: normalize([skill.id]),
+    keywords: normalize([
+      ...(skill.aliases || []),
+      ...(skill.triggers || []),
+      ...(skill.composerSearch || []),
+      skill.composerGroup
+    ]),
+    desc: normalize([skill.desc])
+  };
+}
+
+function skillQueryWords(query) {
+  return String(query || '')
+    .split(/\s+/)
+    .map(word => normalizedSkillSearchText(word))
+    .filter(Boolean);
+}
+
+function skillWordScore(word, fields) {
+  let best = 0;
+  for (const { key, weight } of SKILL_SEARCH_FIELDS) {
+    for (const value of fields[key]) {
+      const index = value.indexOf(word);
+      if (index < 0) continue;
+      // Whole field, prefix and mid-word hits rank in that order.
+      const factor = value === word ? 1 : index === 0 ? 0.7 : 0.45;
+      best = Math.max(best, weight * factor);
+    }
   }
-  return false;
+  return best;
+}
+
+// 0 for an empty query (everything matches), -1 when any word is missing.
+function skillMatchScore(skill, query) {
+  const words = skillQueryWords(query);
+  if (!words.length) return 0;
+  const fields = skillSearchFields(skill);
+  let total = 0;
+  for (const word of words) {
+    const score = skillWordScore(word, fields);
+    if (!score) return -1;
+    total += score;
+  }
+  return total;
+}
+
+function fuzzySkillMatch(skill, query) {
+  return skillMatchScore(skill, query) >= 0;
+}
+
+function rankComposerSkills(skills, query) {
+  if (!skillQueryWords(query).length) return [...skills];
+  return skills
+    .map((skill, index) => ({ skill, index, score: skillMatchScore(skill, query) }))
+    .filter(entry => entry.score >= 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .map(entry => entry.skill);
 }
 
 function resetComposerSkillQueryAnchor() {
@@ -8123,7 +8705,7 @@ function renderSkillCallList() {
   composerSkillListRenderSignature = signature;
   const count = $('#composerSkillMatchCount');
   const available = curated.filter(skill => !state.selectedSkills.some(item => item.id === skill.id));
-  const items = available.filter(skill => fuzzySkillMatch(skill, composerSkillQuery));
+  const items = rankComposerSkills(available, composerSkillQuery);
   if (count) count.textContent = composerSkillQuery ? `${items.length} / ${available.length}` : `${available.length} 项`;
   if (!curated.length) {
     list.innerHTML = '<div class="skill-call-loading" role="status" aria-label="正在读取 Skill"></div>';
@@ -8171,6 +8753,20 @@ function getAgentModelConfigName(providerId = '', supplierId = '', cfg = state.c
 }
 
 function getAgentModelSelection(session = state.currentSession) {
+  // Magpie overrides the runtime model for every new run, so the visible
+  // selection must follow the gateway instead of the saved fallback model.
+  const magpie = state.magpie;
+  if (magpie?.active && magpie.selected?.modelId) {
+    return {
+      providerId: String(magpie.providerId || 'magpie-runtime'),
+      supplierId: String(magpie.supplierId || 'magpie'),
+      modelId: String(magpie.selected.modelId),
+      modelType: 'text',
+      name: String(magpie.selected.name || magpie.selected.modelId),
+      configName: String(magpie.selected.configName || 'Magpie'),
+      capabilities: magpie.selected.capabilities || {}
+    };
+  }
   const stored = session?.modelSelection || state.config?.agentModel;
   const storedModelId = String(stored?.modelId || stored?.model || '').trim();
   if (stored && String(stored.modelType || '') === 'text' && storedModelId) {
@@ -8219,7 +8815,13 @@ function getAgentModelSelection(session = state.currentSession) {
 async function initializeSessionModel(session) {
   if (!session || session.modelSelection?.modelId) return;
   const previous = getLastExecutedModelSelection(session);
-  const selection = previous?.modelType === 'text' ? previous : getAgentModelSelection(null);
+  const visible = previous?.modelType === 'text' ? previous : getAgentModelSelection(null);
+  // Pin the saved fallback model, never the Magpie gateway override. If the
+  // plugin disconnects, this task can still run on its original connection.
+  const fallback = state.config?.agentModel;
+  const selection = visible.providerId === 'magpie-runtime' && fallback?.modelId
+    ? { ...normalizeModelSelectionSnapshot({ ...fallback, modelType: 'text' }), capabilities: fallback.capabilities || {} }
+    : visible;
   if (!selection.modelId) return;
   session.modelSelection = { ...selection, capabilities: selection.capabilities || {} };
   session.reasoningMode = getReasoningSpeedMode(null);
@@ -8234,19 +8836,40 @@ async function selectTaskModel(model, session = state.currentSession) {
     && String(item.supplierId || '') === String(model.supplierId || '')
     && item.id === model.id);
   if (!available) throw new Error('所选模型已不可用，请重新选择');
+  if (state.magpie?.active && available.providerId !== 'magpie-runtime') {
+    throw new Error('Magpie 正在接管文本模型，请先在 Magpie 中断开 Yan 连接再切换其他模型。');
+  }
+  if (available.providerId === 'magpie-runtime') {
+    // The Magpie gateway owns its credential file; Yan only remembers which
+    // catalog entry the user picked. Do not pin it into the task fallback.
+    const result = await api.setModelRole(available.providerId, available.id, 'text', available.supplierId);
+    if (result?.error) throw new Error(result.error);
+    state.config = result;
+    const refreshed = await api.listQuickModels().catch(() => null);
+    if (refreshed && Array.isArray(refreshed.models)) {
+      quickModelsCache = refreshed;
+      state.magpie = refreshed.magpie || null;
+    }
+    renderModelBadge();
+    return;
+  }
   const previous = session.modelSelection;
+  const previousMode = session.reasoningMode;
   session.modelSelection = {
     ...normalizeModelSelectionSnapshot({ ...available, modelId: available.id }),
     capabilities: available.capabilities || {}
   };
+  const leavePersistent = previousMode === 'persistent' && !canUsePersistent(session.modelSelection, session);
+  if (leavePersistent) session.reasoningMode = 'medium';
   try {
-    
     const saved = await api.saveSession(buildSessionSavePayload(session));
     if (saved?.error) throw new Error(saved.error);
   } catch (error) {
     session.modelSelection = previous;
+    session.reasoningMode = previousMode;
     throw error;
   }
+  if (leavePersistent) toast('新模型不支持 Persistent，已切回中档。');
   if (state.currentSession?.id === session.id) renderModelBadge();
 }
 
@@ -9108,9 +9731,18 @@ async function sendMessage() {
   window.YanComposerPlugins?.sync();
   if (!text && state.attachments.length === 0 && state.selectedSkills.length === 0 && state.selectedSubagents.length === 0 && state.selectedPlugins.length === 0) return;
   if (isCurrentSessionExecutionActive()) {
-    if (getRunCtx(state.currentSession?.id)?.shouldAbort) toast('上一任务正在完成中止清理，请稍候');
-    else await submitComposerFollowUp();
-    return;
+    const stopped = getRunCtx(state.currentSession?.id);
+    if (!stopped?.shouldAbort) { await submitComposerFollowUp(); return; }
+    try {
+      const receipt = await refreshRunSettlement(stopped);
+      if (state.currentSession?.id !== stopped.sessionId || input.value.trim() !== text) return;
+      if (isCurrentSessionExecutionActive() && (!receipt.settled || !stopped.coreSettled || !stopped.uiReleased)) {
+        toast(stopped.cancelError ? '中止尚未确认：' + stopped.cancelError : '上一任务正在完成中止清理，请稍候');
+        return;
+      }
+      await stopped.uiReleased;
+      if (isCurrentSessionExecutionActive() || state.currentSession?.id !== stopped.sessionId || input.value.trim() !== text) return;
+    } catch { toast('暂时无法确认上一任务的状态，请重试'); return; }
   }
   const attachments = state.attachments.slice();
   
@@ -9123,6 +9755,17 @@ async function sendMessage() {
   }
   
   if (!await window.YanComposerPlugins.validate()) return;
+  const sessionId = state.currentSession?.id;
+  if (sessionId && agentModel.modelType === 'text' && !state.currentSession.nested?.parentId
+      && api.nestedNavigation) {
+    const navigation = await api.nestedNavigation(sessionId);
+    if (state.currentSession?.id !== sessionId || input.value.trim() !== text) return;
+    if (navigation?.parentId === sessionId) {
+      if (isCurrentSessionResponding()) await submitComposerFollowUp();
+      else queueCurrentComposerTurn(null, true);
+      return;
+    }
+  }
   const pluginCalls = window.YanComposerPlugins.normalize(state.selectedPlugins);
   const skillCalls = state.selectedSkills.map(normalizeComposerSkill);
   const subagentRoles = state.selectedSubagents.map(item => item.id);
@@ -10295,6 +10938,7 @@ async function handleOpenCodePermission(runCtx, event) {
     if (risk?.granted === true) reply = 'once';
     else if (accessMode === 'delegate' && !isHighRisk) reply = 'once';
     else {
+      await focusSessionForAgentInteraction(runCtx);
       const { decision } = await requestAgentPermission({
         requestId,
         title: isHighRisk ? '高危命令等待确认' : '命令权限等待确认',
@@ -10315,6 +10959,7 @@ async function handleOpenCodePermission(runCtx, event) {
   } else if (accessMode === 'delegate' || accessMode === 'full') {
     reply = 'always';
   } else {
+    await focusSessionForAgentInteraction(runCtx);
     const detail = [action, ...resources].filter(Boolean).join('\n');
     const { decision } = await requestAgentPermission({
       requestId,
@@ -10346,6 +10991,7 @@ async function handleOpenCodePermission(runCtx, event) {
       await requireOpenCodeInteractionReply(result, runCtx, '权限回复');
       break;
     }
+    await focusSessionForAgentInteraction(runCtx);
     const reported = await requestAgentPermission({
       requestId: `${requestId}:retry`,
       title: '权限回复未送达',
@@ -10367,6 +11013,18 @@ async function handleOpenCodePermission(runCtx, event) {
     retries += 1;
     result = await deliverPermissionReply(replyPayload);
   }
+}
+
+// Approval prompts belong to the task that asked, not to whichever task is
+// currently visible. Bring that task into view before showing its prompt so an
+// approval never lands on another task's composer. Questions are handled
+// differently: they stay queued on their own task and never steal focus.
+async function focusSessionForAgentInteraction(runCtx) {
+  const sessionId = String(runCtx?.sessionId || '');
+  if (!sessionId || NESTED_PANEL_SESSION_ID) return;
+  if (state.currentSession?.id === sessionId) return;
+  if (!state.activeRuns.has(sessionId)) return;
+  await loadSession(sessionId);
 }
 
 async function handleOpenCodeQuestion(runCtx, event) {
@@ -10602,6 +11260,29 @@ function applyOpenCodeEvent(runCtx, event, { deferEffects = false } = {}) {
         summarySource: data.summarySource
       });
     }
+  } else if (event.type === 'yan.work.state') {
+    const phase = { light: '轻度', deep: '深度', auto: '自动' }[data.depth];
+    const bytes = n => `${(n / 1024).toFixed(1)} KiB`;
+    const change = `${bytes(data.before)} → ${bytes(data.after)}`;
+    const content = {
+      active: `Persistent 已启用 · 截止 ${new Date(data.deadline).toLocaleString()}（本地时间）`,
+      clock_rejected: 'Persistent 未启动：当前线路拒绝托管时钟 clock。未自动降级或重试。',
+      expired: 'Persistent 已到期，本轮未完成。不会自动续期。',
+      stopped: 'Persistent 已停止，未确认完成。请核对已执行的操作。',
+      rest: data.before ? `${phase}整理 · 工具文本 ${change}` : `${phase}整理 · 已保留检查点，没有可缩短的工具文本`,
+      compacted: `${phase}整理 · Persistent 输入 ${change}`,
+      kept: 'Persistent 未获得可用的压缩结果，保留原上下文继续。'
+    }[data.state];
+    runCtx.workStateIndex = (runCtx.workStateIndex || 0) + 1;
+    if (content) upsertOpenCodeTimeline(runCtx, 'work:' + runCtx.workStateIndex, { type: 'progress', content });
+  } else if (event.type === 'yan.media.upload') {
+    const kind = data.kind === 'video' ? '视频' : '音频';
+    const label = `${String(data.name || '')}（${(Number(data.bytes) / 1048576).toFixed(1)} MiB）`;
+    const content = data.state === 'uploading' ? `正在上传原生${kind}：${label}；尚未请求模型`
+      : data.state === 'uploaded' ? `原生${kind}上传完成：${label}；等待发送给模型`
+      : data.state === 'unavailable' ? `原生${kind}未上传成功：${label}（${data.detail}）；仅提供本地引用`
+      : `原生${kind}上传失败：${label}（${data.detail}）；本轮未发送给模型`;
+    upsertOpenCodeTimeline(runCtx, 'native-upload:' + data.name, { type:'progress', content });
   } else if (event.type === 'yan.opencode.started') {
     runCtx.openCodePhase = 'work';
     runCtx.openCodeSessionId = String(data.sessionID || '');
@@ -10631,6 +11312,9 @@ function applyOpenCodeEvent(runCtx, event, { deferEffects = false } = {}) {
     updateContextInfo(runCtx.agentState, runCtx.sessionRef || state.currentSession);
   } else if (event.type === 'yan.context.compression.started') {
     const reason = data.reason === 'overflow' ? '服务端上下文超限，正在恢复压缩'
+      : data.reason === 'model-switch' ? '已切换主模型，正在整理原任务的长上下文'
+      : data.reason === 'first-packet-stall' ? '上一轮长时间未收到首包，正在原会话压缩后继续'
+      : data.reason === 'resume-headroom' ? '长会话接近压缩阈值，正在为新消息腾出上下文空间'
       : data.reason === 'auto' ? '已达到上下文阈值，正在压缩' : '正在压缩上下文';
     const detail = Number(data.threshold) > 0
       ? `（内核估算 ${formatTokenCount(data.beforeTokens)} / 阈值 ${formatTokenCount(data.threshold)}）` : '';
@@ -10898,12 +11582,15 @@ function applyOpenCodeEvent(runCtx, event, { deferEffects = false } = {}) {
       const callId = String(part.callID || part.id || '');
       const toolName = String(part.tool || 'tool');
       upsertOpenCodeTimeline(runCtx, `tool-call:${callId}`, {
-        type: 'tool_call', callId, name: toolName, args: part.state?.input || {}
+        type: 'tool_call', callId, name: toolName, args: part.state?.input || {},
+        ...(toolName === 'yan_code_mode' && part.state?.metadata?.yanCodeMode ? {
+          codeModeTrace: part.state.status === 'running' ? part.state.metadata.yanCodeMode : undefined
+        } : {})
       });
       if (['completed', 'error'].includes(part.state?.status)) {
         upsertOpenCodeTimeline(runCtx, `tool-result:${callId}`, {
           type: 'tool_result', callId, name: toolName,
-          output: part.state?.output || part.state?.error || '',
+          output: part.state?.output || part.state?.error?.message || part.state?.error || '',
           metadata: part.state?.metadata || {},
           ok: part.state.status === 'completed'
         });
@@ -11065,8 +11752,9 @@ function applyOpenCodeEvent(runCtx, event, { deferEffects = false } = {}) {
   ) {
     const requestId = String(data.requestID || data.id || '');
     if (requestId) runCtx.openCodeHandledRequests.add(`question:${requestId}`);
-    if (requestId && agentQuestionRequest?.runCtx === runCtx && agentQuestionRequest.requestId === requestId) {
-      settleAgentQuestion({ cancelled: true }, { silent: true });
+    const pending = agentQuestionForSession(runCtx.sessionId);
+    if (pending && pending.runCtx === runCtx && pending.requestId === requestId) {
+      settleAgentQuestion({ cancelled: true }, { silent: true, request: pending });
     }
   }
   const petEvent = mapOpenCodeEventToPet(event, runCtx);
@@ -11195,10 +11883,15 @@ function openCodeResultToAgentRun(result, runCtx) {
   }
   for (const tool of result.toolCalls || []) {
     if (tool.name === "task") continue;
-    if (!timeline.some(item => item.type === 'tool_call' && item.callId === tool.callId)) {
-      timeline.push({ type: 'tool_call', stage: 'work', callId: tool.callId, name: tool.name, args: tool.args || {} });
-      timeline.push({ type: 'tool_result', stage: 'work', callId: tool.callId, name: tool.name, output: tool.output || '', ok: tool.ok });
+    const missing = !timeline.some(item => item.type === 'tool_call' && item.callId === tool.callId);
+    if (!missing && tool.name !== 'yan_code_mode') continue;
+    if (missing) {
+      timeline.push({ type: 'tool_call', stage: 'work', callId: tool.callId, name: tool.name, args: tool.args || tool.input || {} });
     }
+    const receipt = timeline.find(item => item.type === 'tool_result' && item.callId === tool.callId);
+    if (!receipt) timeline.push({ type: 'tool_result', stage: 'work', callId: tool.callId, name: tool.name,
+      output: tool.output || '', ok: tool.ok, ...(tool.metadata ? { metadata: tool.metadata } : {}) });
+    else if (tool.metadata?.yanCodeMode) receipt.metadata = { ...receipt.metadata, yanCodeMode: tool.metadata.yanCodeMode };
   }
   const resultStage = summaryStarted ? 'summary' : 'work';
   const hasResultStageText = timeline.some(item => (
@@ -11438,17 +12131,21 @@ function attachOpenCodeRunEventListeners(runCtx, onCompleted) {
     if (detail?.runId !== openCodeRunId) return;
     applyOpenCodeEventBatch(runCtx, detail.events);
   });
-  const removeCompleted = api.onOpenCodeCompleted(detail => {
-    if (detail?.runId !== openCodeRunId) return;
+  const receiveCompletion = detail => {
+    if (detached || detail?.runId !== openCodeRunId) return;
     markRunSettledByCoreStream(openCodeRunId);
     runCtx.coreSettled = true;
     detach();
     settleAgentInteractionForRun(runCtx);
     onCompleted(detail);
-  });
+  };
+  runCtx.receiveCompletion = receiveCompletion;
+  const removeCompleted = api.onOpenCodeCompleted(receiveCompletion);
   function detach() {
     if (detached) return;
     detached = true;
+    clearTimeout(runCtx.cleanupTimer);
+    runCtx.receiveCompletion = null;
     removeEvent?.();
     removeEventBatch?.();
     removeCompleted?.();
@@ -11456,14 +12153,6 @@ function attachOpenCodeRunEventListeners(runCtx, onCompleted) {
   }
   runCtx.detachOpenCodeListeners = detach;
   return detach;
-}
-
-async function rejectStartedOpenCodeRunIfAborted(runCtx, runId, cancelRun = api.openCodeCancelRun) {
-  if (!runCtx?.runAbortController?.signal.aborted) return;
-  try { await cancelRun?.(runId); } catch {}
-  const error = new Error('任务已中止');
-  error.name = 'AbortError';
-  throw error;
 }
 
 // The kernel session survives an aborted turn: cancel() interrupts the turn and
@@ -11548,11 +12237,12 @@ async function runOpenCodeLoop(session, assistantEl, runCtx) {
         utilityKind: runCtx.utilityKind || '',
         handoff: session.handoff || null
       });
-      if (!start?.ok) throw new Error(start?.error || 'Yan Kernel 启动失败');
-      await rejectStartedOpenCodeRunIfAborted(runCtx, openCodeRunId);
-      runCtx.runAbortController?.signal.addEventListener('abort', () => {
-        api.openCodeCancelRun(openCodeRunId).catch(() => {});
-      }, { once: true });
+      if (!start?.ok) throw Object.assign(new Error(start?.error || 'Yan Kernel 启动失败'), { code: start?.code });
+      runCtx.startAcknowledged = true;
+      if (runCtx.shouldAbort) {
+        runCtx.cancelAccepted = false;
+        dispatchRunCancel(runCtx);
+      }
     } catch (error) {
       detach();
       runCtx.rejectCompletion = null;
@@ -11614,7 +12304,8 @@ async function persistResumedOpenCodeRunOnce(session, runCtx, result) {
   const entry = state.activeRuns.get(session.id);
   const assistantEl = entry?.assistantEl;
   // Clear the resumed run before deriving the composer's stop/send state.
-  state.activeRuns.delete(session.id);
+  if (getRunCtx(session.id) === runCtx) state.activeRuns.delete(session.id);
+  runCtx.releaseUi?.();
   if (state.currentSession?.id === session.id) {
     state.currentSession = session;
     if (assistantEl) {
@@ -11654,6 +12345,9 @@ async function resumeOpenCodeRunFromDescriptor(session, descriptor) {
   runCtx.workspace = String(descriptor.workspace || session.workspace || '');
   runCtx.sessionRef = session;
   initOpenCodeRunState(runCtx);
+  runCtx.startAcknowledged = true;
+  runCtx.shouldAbort = !!descriptor.coreTurn?.cancelRequested;
+  runCtx.uiReleased = new Promise(resolve => { runCtx.releaseUi = resolve; });
   state.activeRuns.set(session.id, { sessionRef: session, runCtx, assistantEl: null });
   if (runCtx.ui) beginChatAutoFollow(session.id);
   if (runCtx.ui && state.currentSession?.id === session.id) {
@@ -11672,9 +12366,6 @@ async function resumeOpenCodeRunFromDescriptor(session, descriptor) {
   }
   startPetSupervision(runCtx, session, '正在恢复任务状态');
   syncPetFocusedSession();
-  runCtx.runAbortController?.signal.addEventListener('abort', () => {
-    api.openCodeCancelRun(runCtx.runId).catch(() => {});
-  }, { once: true });
   updateSendState();
   renderSessionList();
 
@@ -11691,22 +12382,32 @@ async function resumeOpenCodeRunFromDescriptor(session, descriptor) {
   runCtx.replayingSubagents = false;
   subagentPanel.schedule();
   if (descriptor.completed) {
-    await persistResumedOpenCodeRun(session, runCtx, descriptor.completed);
+    try { await persistResumedOpenCodeRun(session, runCtx, descriptor.completed); }
+    finally {
+      if (getRunCtx(session.id) === runCtx) state.activeRuns.delete(session.id);
+      runCtx.releaseUi?.();
+      updateSendState();
+    }
     return;
   }
   attachOpenCodeRunEventListeners(runCtx, detail => {
     persistResumedOpenCodeRun(session, runCtx, detail.result || {})
-      .catch(error => console.error('[opencode-sync] persist resumed run failed:', error));
+      .catch(error => {
+        console.error('[opencode-sync] persist resumed run failed:', error);
+        if (getRunCtx(session.id) === runCtx) state.activeRuns.delete(session.id);
+        runCtx.releaseUi?.();
+        updateSendState();
+        toast('任务已结束，会话记录保存失败：' + error.message);
+      });
   });
+  if (runCtx.shouldAbort) dispatchRunCancel(runCtx);
   // Safety net: if the run completes between the sync snapshot and the
   // listener attach, no completed event will ever arrive — re-check once.
   setTimeout(() => {
-    if (!state.activeRuns.has(session.id)) return;
+    if (getRunCtx(session.id) !== runCtx || runCtx.coreSettled) return;
     api.openCodeSyncActiveRuns?.().then(runs => {
       const latest = (Array.isArray(runs) ? runs : []).find(item => item?.runId === runCtx.runId);
-      if (!latest?.completed || !state.activeRuns.has(session.id)) return;
-      persistResumedOpenCodeRun(session, runCtx, latest.completed)
-        .catch(error => console.error('[opencode-sync] persist raced run failed:', error));
+      if (latest?.completed && !latest.running) consumeRunSettlement(runCtx, { settled: true, completed: latest.completed });
     }).catch(() => {});
   }, 2000);
 }
@@ -11950,7 +12651,13 @@ function scheduleQueuedTurnDispatch(session) {
       if (!queued) return;
       if (Number(queued.retryAfter) > Date.now()) return;
 
-      const targetSession = queued.sessionRef || session;
+      let targetSession = queued.sessionRef || session;
+      if (queued.refreshSession) {
+        targetSession = await api.getSession(sessionId);
+        if (!targetSession) return;
+        queued.sessionRef = targetSession;
+        delete queued.refreshSession;
+      }
       const hasYanCoreIntentBridge = typeof api?.yanCoreConsumeIntent === 'function';
       if (hasYanCoreIntentBridge) {
         let consumed = await invokeYanCore('yanCoreConsumeIntent', queued.id);
@@ -12026,6 +12733,8 @@ function scheduleQueuedTurnDispatch(session) {
       } else if (!state.queuedTurns.has(sessionId)) {
         state.queuedTurns.set(sessionId, queued);
         await invokeYanCore('yanCoreRequeueIntent', queued.id).catch(() => {});
+        queued.refreshSession = true;
+        if (result?.code === 'SESSION_BUSY') await reconcileOpenCodeActiveRuns();
       }
     } catch (error) {
       console.error('[queued-turn] dispatch failed:', error);
@@ -12088,6 +12797,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
     return { ok: false, error: 'model_required' };
   }
   const runCtx = createRunCtx(runSession.id, ui, runSession.workspace || '');
+  runCtx.queuedIntentId = intentId;
   if (options.browserAnnotation) runCtx.browserAnnotation = options.browserAnnotation;
   setRunModelPresentation(runCtx, effectiveModelSelection);
   runCtx.accessMode = getCurrentAccessMode();
@@ -12095,6 +12805,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
   runCtx.remoteModelSelection = effectiveModelSelection;
   runCtx.remoteReasoningMode = options.reasoningMode || getReasoningSpeedMode(runSession);
   state.activeRuns.set(runSession.id, { sessionRef: runSession, runCtx, assistantEl: null });
+  runCtx.uiReleased = new Promise(resolve => { runCtx.releaseUi = resolve; });
   armResponseWatchdog(runCtx, runSession.id);
   if (ui) beginChatAutoFollow(runSession.id);
   startPetSupervision(runCtx, runSession);
@@ -12118,6 +12829,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
     pluginCalls,
     modelSelection: effectiveModelSelection,
     ...(modelSwitchNotice ? { modelSwitchNotice } : {}),
+    ...(options.handoffOrigin ? { handoffOrigin: options.handoffOrigin } : {}),
     ...(options.scheduledRunAt ? {
       scheduledRunAt: Number(options.scheduledRunAt) || Date.now(),
       ...(options.scheduledTaskId ? { scheduledTaskId: String(options.scheduledTaskId) } : {})
@@ -12134,6 +12846,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
   if (ui && !persistedSubmission?.userMessage) {
     const userEl = appendMessage('user', text, attachments, true, userMsgIndex, userMsg.ts, null, null, selectedSkillCalls, null, pluginCalls);
     if (userEl && userMsg.scheduledRunAt) decorateScheduledRunMessage(userEl, userMsg, { live: true });
+    if (userEl && userMsg.handoffOrigin) decorateHandoffOriginMessage(userEl, userMsg);
     if (modelSwitchNotice) appendModelSwitchNoticeElement(modelSwitchNotice);
     setEmptyState(false);
   }
@@ -12146,6 +12859,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
   let taskErr = null;
   let completionNotificationSent = false;
   let assistantEl = null;
+  let retryAdmission = false;
 
   try {
     if (runCtx.ui && state.currentSession?.id === runSession.id) {
@@ -12206,7 +12920,7 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
       : (agentRun?.status === 'error' ? 'error' : 'completed');
     finishPetSupervision(runCtx, petStatus, petStatus === 'error' ? taskErr : undefined);
 
-    if (!completionNotificationSent && canNotifyGeneral('completion') && agentRun?.status !== 'interrupted') {
+    if (!completionNotificationSent && !isNestedTask(runSession) && canNotifyGeneral('completion') && agentRun?.status !== 'interrupted') {
       try {
         const failed = agentRun?.status === 'error';
         new Notification(failed ? 'Yan Agent · 任务异常' : 'Yan Agent', {
@@ -12222,7 +12936,13 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
   } catch (err) {
     assistantEl = getActiveAssistantElement(runSession.id) || assistantEl;
     const ui = !!getActiveAssistantBody(runSession.id);
-    if (err?.code === 'YAN_CORE_RECONCILED' || runCtx.coreReconciled) {
+    if (intentId && err?.code === 'SESSION_BUSY' && !runCtx.shouldAbort) {
+      // The host admitted a report while this renderer was saving the input.
+      // Leave its intent pending. No model turn started for this message.
+      retryAdmission = true;
+      runSession.messages = runSession.messages.filter(message => message.intentId !== intentId);
+      await saveCurrentSession(runSession);
+    } else if (err?.code === 'YAN_CORE_RECONCILED' || runCtx.coreReconciled) {
       // Core already settled this Turn and released the run. A provider
       // completion arriving afterwards must not append a second assistant
       // message or overwrite the cancelled/failed outcome.
@@ -12316,72 +13036,87 @@ async function submitMessage(text, attachments = [], skillCalls = [], options = 
       finishPetSupervision(runCtx, 'error', taskErr || '任务执行出错');
     }
   } finally {
-    const terminalStatus = runCtx.shouldAbort || runCtx.finalStatus === 'interrupted' || runCtx.agentState.status === 'interrupted'
-      ? 'paused'
-      : (runCtx.finalStatus === 'done' || runCtx.agentState.status === 'done' ? 'completed' : 'error');
-    runCtx.agentState.status = terminalStatus === 'paused' ? 'interrupted' : (terminalStatus === 'completed' ? 'done' : 'error');
-    finishPetSupervision(runCtx, terminalStatus, terminalStatus === 'error' ? (taskErr || '任务执行出错') : undefined);
-    if (terminalStatus === 'error'
-      && !completionNotificationSent
-      && canNotifyGeneral('completion')) {
-      try {
-        new Notification('Yan Agent · 任务异常', {
-          ...generalNotificationOptions(),
-          body: `「${runSession.title || '任务'}」已停止：${taskErr || '模型连接异常'}`,
-          icon: 'assets/logo.png'
-        });
-      } catch {}
-    }
-    const liveBody = getActiveAssistantBody(runSession.id);
-    if (liveBody) {
-      const persistedRun = [...(runSession.messages || [])]
-        .reverse()
-        .find(message => message.role === 'assistant' && message.agentRun)?.agentRun;
-      const completedAt = Date.now();
-      renderAgentRunHeader(liveBody, {
-        ...(persistedRun || {}),
-        status: runCtx.agentState.status,
-        startedAt: persistedRun?.startedAt || runCtx.startedAt || taskStartTime,
-        completedAt: persistedRun?.completedAt || completedAt,
-        durationMs: persistedRun?.durationMs ?? Math.max(0, completedAt - taskStartTime),
-        iteration: runCtx.agentState.iteration || 0,
-        toolCallCount: runCtx.agentState.toolCallCount || 0
-      });
-    }
-    scheduleChatAutoFollow(runSession.id);
-    // Backstop for a run that settles without the completion event: a pending
-    // permission panel must never outlive the run it belongs to.
-    settleAgentInteractionForRun(runCtx);
-    state.activeRuns.delete(runSession.id);
-    markTaskCompletionAttention(runSession, terminalStatus);
-    syncChatAutoFollowUi(currentChatSessionId());
-    syncInterjectionUi();
-    renderSessionList();
-    if (state.currentSession?.id === runSession.id) {
-      if (state.currentSession !== runSession) {
-        state.currentSession = runSession;
-        renderMessages(runSession.messages || []);
-        setEmptyState((runSession.messages || []).length === 0);
+    if (retryAdmission) {
+      clearResponseWatchdog(runCtx);
+      finishPetSupervision(runCtx, 'paused');
+      if (getRunCtx(runSession.id) === runCtx) state.activeRuns.delete(runSession.id);
+      runCtx.releaseUi?.();
+      if (state.currentSession?.id === runSession.id) {
+        renderMessages(runSession.messages);
+        showTyping(false);
+        updateSendState();
       }
-      showTyping(false);
-      updateSendState();
-      syncCurrentSessionAgentUi(runSession);
-      syncUserMessageEditAvailability();
+      renderSessionList();
+    } else {
+      const terminalStatus = runCtx.shouldAbort || runCtx.finalStatus === 'interrupted' || runCtx.agentState.status === 'interrupted'
+        ? 'paused'
+        : (runCtx.finalStatus === 'done' || runCtx.agentState.status === 'done' ? 'completed' : 'error');
+      runCtx.agentState.status = terminalStatus === 'paused' ? 'interrupted' : (terminalStatus === 'completed' ? 'done' : 'error');
+      finishPetSupervision(runCtx, terminalStatus, terminalStatus === 'error' ? (taskErr || '任务执行出错') : undefined);
+      if (terminalStatus === 'error'
+        && !completionNotificationSent
+        && !isNestedTask(runSession) && canNotifyGeneral('completion')) {
+        try {
+          new Notification('Yan Agent · 任务异常', {
+            ...generalNotificationOptions(),
+            body: `「${runSession.title || '任务'}」已停止：${taskErr || '模型连接异常'}`,
+            icon: 'assets/logo.png'
+          });
+        } catch {}
+      }
+      const liveBody = getActiveAssistantBody(runSession.id);
+      if (liveBody) {
+        const persistedRun = [...(runSession.messages || [])]
+          .reverse()
+          .find(message => message.role === 'assistant' && message.agentRun)?.agentRun;
+        const completedAt = Date.now();
+        renderAgentRunHeader(liveBody, {
+          ...(persistedRun || {}),
+          status: runCtx.agentState.status,
+          startedAt: persistedRun?.startedAt || runCtx.startedAt || taskStartTime,
+          completedAt: persistedRun?.completedAt || completedAt,
+          durationMs: persistedRun?.durationMs ?? Math.max(0, completedAt - taskStartTime),
+          iteration: runCtx.agentState.iteration || 0,
+          toolCallCount: runCtx.agentState.toolCallCount || 0
+        });
+      }
+      scheduleChatAutoFollow(runSession.id);
+      // Backstop for a run that settles without the completion event: a pending
+      // permission panel must never outlive the run it belongs to.
+      settleAgentInteractionForRun(runCtx);
+      if (getRunCtx(runSession.id) === runCtx) state.activeRuns.delete(runSession.id);
+      runCtx.releaseUi?.();
+      markTaskCompletionAttention(runSession, terminalStatus);
+      syncChatAutoFollowUi(currentChatSessionId());
+      syncInterjectionUi();
+      renderSessionList();
+      if (state.currentSession?.id === runSession.id) {
+        if (state.currentSession !== runSession) {
+          state.currentSession = runSession;
+          renderMessages(runSession.messages || []);
+          setEmptyState((runSession.messages || []).length === 0);
+        }
+        showTyping(false);
+        updateSendState();
+        syncCurrentSessionAgentUi(runSession);
+        syncUserMessageEditAvailability();
+      }
+      if (runCtx.agentState?.status === 'done') {
+        window.YanPromptSuggestions?.onRunSettled?.(runSession);
+        const completed = [...(runSession.messages || [])].reverse().find(message => message.agentRun)?.agentRun;
+        void openCompletedMarkdown(runSession, completed);
+      }
+      await activatePendingAgentHandoff(runSession.id);
+      scheduleQueuedTurnDispatch(runSession);
     }
-    if (runCtx.agentState?.status === 'done') {
-      window.YanPromptSuggestions?.onRunSettled?.(runSession);
-      const completed = [...(runSession.messages || [])].reverse().find(message => message.agentRun)?.agentRun;
-      void openCompletedMarkdown(runSession, completed);
-    }
-    await activatePendingAgentHandoff(runSession.id);
-    scheduleQueuedTurnDispatch(runSession);
   }
+  if (retryAdmission) return { ok: false, code: 'SESSION_BUSY' };
   return { ok: taskOk, error: taskErr };
 }
 
 function agentRunHasCollapsibleWork(agentRun) {
   const timeline = Array.isArray(agentRun?.timeline) ? agentRun.timeline : [];
-  if (agentRun?.questionTurns?.length || agentRun?.questionSegmentTail) {
+  if ((agentRun?.status === 'working' && agentRun?.questionTurns?.length) || agentRun?.questionSegmentTail) {
     const turn = agentRun.questionTurns?.at(-1);
     const keys = new Set(turn?.beforeKeys || []);
     const end = turn ? (keys.size ? timeline.reduce((last, item, i) => keys.has(item.openCodeKey) ? i + 1 : last, 0)
@@ -12747,15 +13482,34 @@ function finalizeAgentRun(content, status, activeRun, bodyEl, error, runCtx) {
 }
 
 let agentPermissionRequest = null;
+// The question surface is shared by every task, but a pending question belongs
+// to the task that asked. Keep every pending request keyed by task and only
+// render the one for the task currently on screen.
+const agentQuestionRequests = new Map();
 let agentQuestionRequest = null;
+
+function agentQuestionSessionKey(request) {
+  return String(request?.sessionId || request?.runCtx?.sessionId || '');
+}
+
+function agentQuestionForSession(sessionId = state.currentSession?.id) {
+  const key = String(sessionId || '');
+  return key ? agentQuestionRequests.get(key) || null : null;
+}
+
+function settleAgentQuestionsForRun(runCtx) {
+  for (const request of [...agentQuestionRequests.values()]) {
+    if (request.runCtx === runCtx) {
+      settleAgentQuestion({ cancelled: true }, { silent: true, request });
+    }
+  }
+}
 
 function settleAgentInteractionForRun(runCtx) {
   if (agentPermissionRequest?.runCtx === runCtx) {
     settleAgentPermission(null, { silent: true });
   }
-  if (agentQuestionRequest?.runCtx === runCtx) {
-    settleAgentQuestion({ cancelled: true }, { silent: true });
-  }
+  settleAgentQuestionsForRun(runCtx);
 }
 
 function resetAgentPermissionPanel() {
@@ -12901,6 +13655,8 @@ function settleAgentPermission(decision, { silent = false } = {}) {
   request?.resolve(decision, { silent });
   resetAgentPermissionPanel();
   syncBrowserFocusPromptStatus();
+  // A question for the current task may have been waiting behind this prompt.
+  syncAgentQuestionSurfaceForSession();
 }
 
 function normalizeAgentQuestionOptions(question) {
@@ -12930,12 +13686,9 @@ function agentQuestionSkipAnswer(question) {
   return [options[0]?.label || '跳过'];
 }
 
-// When the user is away from Yan Agent, a pending question must not stall the
-// task forever: after two minutes it resolves itself with the recommended (or
-// first) option, and a desktop notification tells the user what was decided.
+// Choice-only forms can use the recommended option after two minutes.
+// A form that needs user-supplied text waits for explicit submission.
 const AGENT_QUESTION_AUTO_DECIDE_MS = 120000;
-let agentQuestionAutoDecideTimer = 0;
-let agentQuestionNotification = null;
 
 function agentQuestionAutoAnswer(question) {
   const options = normalizeAgentQuestionOptions(question);
@@ -12943,17 +13696,27 @@ function agentQuestionAutoAnswer(question) {
   return [preferred?.label || agentQuestionSkipAnswer(question)[0]];
 }
 
-function notifyAgentQuestionPending() {
+function notifyAgentQuestionPending(request, waitsForText) {
   if (!canNotifyGeneral('question')) return;
   try {
-    agentQuestionNotification?.close?.();
-    agentQuestionNotification = new Notification('Yan Agent 需要你的回复', {
+    request?.notification?.close?.();
+    const sessionId = agentQuestionSessionKey(request);
+    const notice = new Notification('Yan Agent 需要你的回复', {
       ...generalNotificationOptions(),
-      body: '若 2 分钟内未回复，Yan Agent 将自行决策并告知你。',
+      body: waitsForText ? '请在任务的输入框中填写回答。' : '若 2 分钟内未回复，Yan Agent 将自行决策并告知你。',
       icon: 'assets/logo.png',
       tag: 'yan-agent-question'
     });
-    agentQuestionNotification.onclick = () => { try { window.focus(); } catch {} };
+    notice.onclick = () => {
+      try { window.focus(); } catch {}
+      // A question belongs to its task. Clicking the notice opens that task
+      // instead of leaving the user to find it in the sidebar.
+      if (sessionId && state.currentSession?.id !== sessionId
+        && state.sessions.some(session => session.id === sessionId)) {
+        void loadSession(sessionId);
+      }
+    };
+    if (request) request.notification = notice;
   } catch {}
 }
 
@@ -12970,33 +13733,34 @@ function notifyAgentQuestionAutoDecided(summary) {
   } catch {}
 }
 
-function clearAgentQuestionAutoDecide() {
-  if (agentQuestionAutoDecideTimer) {
-    clearTimeout(agentQuestionAutoDecideTimer);
-    agentQuestionAutoDecideTimer = 0;
+function clearAgentQuestionAutoDecide(request = agentQuestionRequest) {
+  if (!request) return;
+  if (request.autoDecideTimer) {
+    clearTimeout(request.autoDecideTimer);
+    request.autoDecideTimer = 0;
   }
-  try { agentQuestionNotification?.close?.(); } catch {}
-  agentQuestionNotification = null;
+  try { request.notification?.close?.(); } catch {}
+  request.notification = null;
 }
 
-function scheduleAgentQuestionAutoDecide() {
-  clearAgentQuestionAutoDecide();
-  const request = agentQuestionRequest;
+function scheduleAgentQuestionAutoDecide(request = agentQuestionRequest) {
   if (!request) return;
-  notifyAgentQuestionPending();
-  agentQuestionAutoDecideTimer = setTimeout(() => {
-    agentQuestionAutoDecideTimer = 0;
-    const pending = agentQuestionRequest;
-    if (!pending || pending.requestId !== request.requestId) return;
-    const answers = pending.questions.map((question, index) => {
-      const drafted = agentQuestionDraftAnswer(question, pending.drafts[index]);
+  clearAgentQuestionAutoDecide(request);
+  const waitsForText = request.questions.some(question => !normalizeAgentQuestionOptions(question).length);
+  notifyAgentQuestionPending(request, waitsForText);
+  if (waitsForText) return;
+  request.autoDecideTimer = setTimeout(() => {
+    request.autoDecideTimer = 0;
+    if (agentQuestionRequests.get(agentQuestionSessionKey(request)) !== request) return;
+    const answers = request.questions.map((question, index) => {
+      const drafted = agentQuestionDraftAnswer(question, request.drafts[index]);
       return drafted.length ? drafted : agentQuestionAutoAnswer(question);
     });
     const summary = answers
       .map(list => list.filter(Boolean).join(' / '))
       .filter(Boolean)
       .join('；');
-    settleAgentQuestion({ answers, reject: false });
+    settleAgentQuestion({ answers, reject: false }, { request });
     notifyAgentQuestionAutoDecided(summary);
     toast(summary
       ? `等待超过 2 分钟，Yan Agent 已自行决策：${summary}`
@@ -13160,12 +13924,13 @@ function renderAgentQuestionStep({ focus = true } = {}) {
   const customInput = $('#agentQuestionCustomInput');
   const customField = $('#agentQuestionCustomField');
   const customToggle = $('#agentQuestionCustomToggle');
+  $('#agentPermissionPanel').dataset.questionFormat = options.length ? 'choice' : 'text';
   customReply?.classList.toggle('hidden', question.custom === false);
   customField?.classList.add('hidden');
   customToggle?.setAttribute('aria-expanded', 'false');
   if (customInput) {
     customInput.value = draft.custom || '';
-    customInput.placeholder = options.length ? '否，并告诉 Yan Agent 应该如何做不同' : '请输入你的回答';
+    customInput.placeholder = options.length ? '输入其他回答' : '请输入你的回答';
   }
   if (!options.length && question.custom !== false) {
     customField?.classList.remove('hidden');
@@ -13200,6 +13965,12 @@ function advanceAgentQuestion() {
     request.drafts[request.currentIndex]
   );
   if (!answer.length) {
+    if (!normalizeAgentQuestionOptions(request.questions[request.currentIndex]).length) {
+      $('.agent-question-error', $('#agentQuestionFields')).textContent = '请输入回答，或选择跳过。';
+      $('#agentPermissionPanel').dataset.state = 'error';
+      $('#agentQuestionCustomInput')?.focus();
+      return;
+    }
     request.drafts[request.currentIndex].custom = agentQuestionSkipAnswer(request.questions[request.currentIndex])[0];
   }
   if (request.currentIndex < request.questions.length - 1) {
@@ -13236,36 +14007,101 @@ function retreatAgentQuestion() {
   renderAgentQuestionStep();
 }
 
-function settleAgentQuestion(result = {}, { silent = false } = {}) {
-  const request = agentQuestionRequest;
-  if (!request) return;
-  clearAgentQuestionAutoDecide();
-  agentQuestionRequest = null;
-  $('#chatMainColumn')?.classList.remove('permission-pending');
-  $('#chatMainColumn')?.classList.remove('question-pending');
-  request.resolve({
+function settleAgentQuestion(result = {}, { silent = false, request = agentQuestionRequest } = {}) {
+  const target = request;
+  if (!target) return;
+  clearAgentQuestionAutoDecide(target);
+  const key = agentQuestionSessionKey(target);
+  if (key && agentQuestionRequests.get(key) === target) agentQuestionRequests.delete(key);
+  const rendered = agentQuestionRequest === target;
+  if (rendered) agentQuestionRequest = null;
+  target.resolve({
     answers: Array.isArray(result.answers) ? result.answers : [],
     reject: result.reject === true,
     cancelled: result.cancelled === true
   });
   if (!silent && result.reject === true) toast('已拒绝问题，Agent 将继续处理');
-  resetAgentPermissionPanel();
+  if (rendered) {
+    $('#chatMainColumn')?.classList.remove('permission-pending');
+    resetAgentPermissionPanel();
+    syncBrowserFocusPromptStatus();
+  }
+}
+
+// Paint one task's pending question onto the shared panel. The request stays
+// owned by its task; leaving the task only detaches the surface, it never
+// answers or cancels the question.
+function presentAgentQuestion(request) {
+  const panel = $('#agentPermissionPanel');
+  const titleEl = $('#agentPermissionTitle');
+  const descriptionEl = $('#agentPermissionDescription');
+  const fields = $('#agentQuestionFields');
+  const detailEl = $('#agentPermissionDetail');
+  const alwaysButton = $('#agentPermissionAlways');
+  const onceButton = $('#agentPermissionOnce');
+  const denyButton = $('#agentPermissionDeny');
+  if (!panel || !titleEl || !descriptionEl || !fields || !detailEl || !onceButton || !denyButton) return false;
+  titleEl.textContent = '等待你的回答';
+  descriptionEl.textContent = '';
+  descriptionEl.classList.add('hidden');
+  fields.classList.remove('hidden');
+  detailEl.classList.add('hidden');
+  alwaysButton?.classList.remove('primary-btn', 'secondary-btn');
+  alwaysButton?.classList.add('ghost-btn');
+  onceButton.classList.remove('secondary-btn');
+  onceButton.classList.add('primary-btn');
+  panel.dataset.mode = 'question';
+  panel.dataset.state = 'ready';
+  const composerWidth = $('#composer')?.getBoundingClientRect().width;
+  if (composerWidth > 0) panel.style.setProperty('--agent-question-width', `${Math.round(composerWidth)}px`);
+  panel.classList.remove('hidden', 'collapsed');
+  $('#agentPermissionToggle')?.setAttribute('aria-expanded', 'true');
+  $('#chatMainColumn')?.classList.add('permission-pending');
+  $('#chatMainColumn')?.classList.add('question-pending');
+  agentQuestionRequest = request;
+  renderAgentQuestionStep();
+  if (request.replyError) {
+    const error = fields.querySelector('.agent-question-error');
+    if (error) { error.textContent = request.replyError; error.classList.remove('hidden'); }
+  }
+  positionAgentPermissionPanel();
+  if (isFloatingComposerActive()) setBrowserFocusComposerMode('expanded');
   syncBrowserFocusPromptStatus();
+  return true;
+}
+
+// Re-attach the question surface after a task switch. A background question is
+// left untouched until its own task is on screen, so it can never cover the
+// composer or panel of the task the user is actually reading.
+function syncAgentQuestionSurfaceForSession(sessionId = state.currentSession?.id) {
+  const request = agentQuestionForSession(sessionId);
+  if (request === agentQuestionRequest) return;
+  if (agentQuestionRequest) {
+    agentQuestionRequest = null;
+    $('#chatMainColumn')?.classList.remove('permission-pending');
+    resetAgentPermissionPanel();
+    syncBrowserFocusPromptStatus();
+  }
+  if (!request) return;
+  // The approval surface is still single-owner; never paint over a live
+  // permission prompt. It re-syncs once that prompt is answered.
+  if (agentPermissionRequest) return;
+  presentAgentQuestion(request);
 }
 
 function requestAgentQuestion({ requestId = '', questions = [], sessionId, initialAnswers = [], replyError = '' }, runCtx) {
   return new Promise(resolve => {
-    if (agentPermissionRequest) settleAgentPermission('deny', { silent: true });
-    if (agentQuestionRequest) settleAgentQuestion({ cancelled: true }, { silent: true });
+    const key = String(sessionId || runCtx?.sessionId || '');
+    // Conflicts are scoped to the same task: an ask in task A must not deny an
+    // approval prompt that belongs to task B.
+    if (agentPermissionRequest && agentQuestionSessionKey(agentPermissionRequest) === key) {
+      settleAgentPermission('deny', { silent: true });
+    }
+    const existing = key ? agentQuestionRequests.get(key) : null;
+    if (existing) settleAgentQuestion({ cancelled: true }, { silent: true, request: existing });
     const panel = $('#agentPermissionPanel');
-    const titleEl = $('#agentPermissionTitle');
-    const descriptionEl = $('#agentPermissionDescription');
     const fields = $('#agentQuestionFields');
-    const detailEl = $('#agentPermissionDetail');
-    const alwaysButton = $('#agentPermissionAlways');
-    const onceButton = $('#agentPermissionOnce');
-    const denyButton = $('#agentPermissionDeny');
-    if (!panel || !titleEl || !descriptionEl || !fields || !detailEl || !onceButton || !denyButton) {
+    if (!panel || !fields) {
       resolve({
         answers: questions.map(question => agentQuestionSkipAnswer(question)),
         reject: false,
@@ -13273,33 +14109,16 @@ function requestAgentQuestion({ requestId = '', questions = [], sessionId, initi
       });
       return;
     }
-    titleEl.textContent = '等待你的回答';
-    descriptionEl.textContent = '';
-    descriptionEl.classList.add('hidden');
-    fields.classList.remove('hidden');
-    detailEl.classList.add('hidden');
-    alwaysButton?.classList.remove('primary-btn', 'secondary-btn');
-    alwaysButton?.classList.add('ghost-btn');
-    onceButton.classList.remove('secondary-btn');
-    onceButton.classList.add('primary-btn');
-    panel.dataset.mode = 'question';
-    panel.dataset.state = 'ready';
-    const composerWidth = $('#composer')?.getBoundingClientRect().width;
-    if (composerWidth > 0) panel.style.setProperty('--agent-question-width', `${Math.round(composerWidth)}px`);
-    panel.classList.remove('hidden', 'collapsed');
-    $('#agentPermissionToggle')?.setAttribute('aria-expanded', 'true');
-    $('#chatMainColumn')?.classList.add('permission-pending');
-    $('#chatMainColumn')?.classList.add('question-pending');
-    positionAgentPermissionPanel();
-    if (isFloatingComposerActive()) setBrowserFocusComposerMode('expanded');
-    syncBrowserFocusPromptStatus();
-    agentQuestionRequest = {
+    const request = {
       resolve,
       runCtx,
       sessionId,
       requestId: String(requestId || ''),
       questions,
+      replyError,
       currentIndex: 0,
+      autoDecideTimer: 0,
+      notification: null,
       drafts: questions.map((question, index) => {
         const labels = normalizeAgentQuestionOptions(question).map(option => option.label);
         const answers = initialAnswers[index] || [];
@@ -13307,17 +14126,27 @@ function requestAgentQuestion({ requestId = '', questions = [], sessionId, initi
           custom: answers.filter(answer => !labels.includes(answer)).join(', ') };
       })
     };
-    renderAgentQuestionStep();
-    if (replyError) {
-      const error = fields.querySelector('.agent-question-error');
-      if (error) { error.textContent = replyError; error.classList.remove('hidden'); }
-    } else scheduleAgentQuestionAutoDecide();
+    if (key) agentQuestionRequests.set(key, request);
+    const visible = !key || String(state.currentSession?.id || '') === key;
+    if (visible && presentAgentQuestion(request)) {
+      if (!replyError) scheduleAgentQuestionAutoDecide(request);
+      return;
+    }
+    // Notify for a background question without taking over the visible task.
+    if (!replyError) scheduleAgentQuestionAutoDecide(request);
   });
 }
 
 function requestAgentPermission({ requestId = '', title, description, detail, sessionId, allowAlways = true, alwaysToast = '', visionRelay = null, onceLabel = '本次允许', denyLabel = '拒绝' }, runCtx) {
   return new Promise((resolve) => {
-    if (agentQuestionRequest) settleAgentQuestion({ cancelled: true }, { silent: true });
+    const permissionKey = String(sessionId || runCtx?.sessionId || '');
+    // Only resolve a question inside this task. Another task's question keeps
+    // waiting; detaching it from the shared surface must not answer it.
+    const pendingQuestion = agentQuestionForSession(permissionKey);
+    if (pendingQuestion) settleAgentQuestion({ cancelled: true }, { silent: true, request: pendingQuestion });
+    if (agentQuestionRequest && agentQuestionSessionKey(agentQuestionRequest) !== permissionKey) {
+      agentQuestionRequest = null;
+    }
     if (agentPermissionRequest) settleAgentPermission('deny', { silent: true });
     const panel = $('#agentPermissionPanel');
     const titleEl = $('#agentPermissionTitle');
@@ -14082,6 +14911,11 @@ function updateAgentTimelinePartElement(element, item, result, phase, presentati
 }
 
 function updateAgentTimelinePartContent(element, item, result, phase, presentationMode = 'standard') {
+  if (item.type === 'question_answer') {
+    element.className = 'question-answer-history';
+    element.innerHTML = agentQuestionAnswerMarkup(item.entries);
+    return;
+  }
   if (item.type === 'workflow_orchestration') {
     if (!element.workflowView) {
       element.workflowView = window.YanWorkflowOrchestration.create(item.workflow, { onAgentClick: agent => {
@@ -14145,12 +14979,16 @@ function updateAgentTimelinePartContent(element, item, result, phase, presentati
     window.YanIntelligentUi?.update(element, item);
     return;
   }
+  if (item.type === 'code_mode') {
+    window.YanCodeMode.update(element, item, ICONS.copy);
+    return;
+  }
   const previousState = agentElementRenderState.get(element) || {};
   if (item.type === 'text') {
     // Last line of defence: whatever route a text item took to reach here
     // (ingestion, stored session, DOM restore), the intent marker is removed
     // before it is rendered or measured.
-    const content = splitIntentLines(item.content).text;
+    const content = window.YanPreviewPlayback.visibleText(splitIntentLines(item.content).text, !!item.streaming);
     const streaming = !!item.streaming;
     element.classList.toggle('streaming', streaming);
     if (streaming) {
@@ -14388,6 +15226,11 @@ function updateAgentTimelinePartContent(element, item, result, phase, presentati
     return;
   }
 
+  if (item.type === 'nested_session_status') {
+    window.YanNestedTaskNav.updateRow(element, item);
+    return;
+  }
+
   if (item.type === 'subagent_status') {
     element.className = 'agent-subagent-status';
     element.innerHTML = `<span class="agent-subagent-logo" aria-hidden="true">${window.YanSubagentPanel?.avatarFor?.(item) || ''}</span><span>${escapeHtml(item.content || '')}</span>`;
@@ -14454,12 +15297,14 @@ function updateAgentTimelinePartContent(element, item, result, phase, presentati
 }
 
 function createAgentTimelinePartElement(item, presentationMode = 'standard') {
+  if (item.type === 'question_answer') return document.createElement('div');
   if (item.type === 'workflow_orchestration') return document.createElement('div');
   if (item.type === 'computer_work_row' || item.type === 'computer_control_group') return document.createElement('div');
   if (item.type === 'browser_work_row') return document.createElement('div');
   if (item.type === 'external_agent_work_row') return document.createElement('div');
   if (item.type === 'work_mutation_row') return document.createElement('details');
   if (item.type === 'intelligent_ui') return window.YanIntelligentUi?.create() || null;
+  if (item.type === 'code_mode') return window.YanCodeMode.create();
   if (item.type === 'thinking') return buildThinkingElement('', false);
   if (item.type === 'thinking_group') return buildGptThinkingElement(item.items || [], item.placeholder || '', item.shine !== false);
   if (item.type === 'computer_control_group' || item.type === 'browser_acceptance_group') {
@@ -14477,7 +15322,7 @@ function createAgentTimelinePartElement(item, presentationMode = 'standard') {
   if (item.type === 'text') return buildWorkNarrationElement('');
   if (item.type === 'delivery_contract') return buildDeliveryAgreementElement(item.contract || {}, item);
   if (item.type === 'progress') return buildProgressNoteElement(item.content || '', item.variant, item);
-  if (item.type === 'subagent_status') {
+  if (item.type === 'subagent_status' || item.type === 'nested_session_status') {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'agent-subagent-status';
@@ -14575,6 +15420,11 @@ function buildAgentTimelineSourceParts(renderTimeline, status, hasSubtask, resul
     if (item.type === 'tool_call') {
       if (item.name === 'task') return;
       const result = findTimelineToolResult(renderTimeline, item, index, claimedResults, resultIndex);
+      if (item.name === 'yan_code_mode') {
+        flushCalls();
+        sourceParts.push({ item: window.YanCodeMode.fromCall(item, result, status), index });
+        return;
+      }
       if (window.YanIntelligentUi?.isTool(item.name)) {
         flushCalls();
         const ui = window.YanIntelligentUi.fromCall(item, result, status);
@@ -15204,6 +16054,10 @@ function recordAgentQuestionTurn(runCtx, requestId, questions, answers) {
   renderOpenCodeRunNow(runCtx);
 }
 
+function agentQuestionAnswerMarkup(entries) {
+  return entries.map(entry => `<div class="question-answer-entry"><div class="question-answer-prompt" title="${escapeAttr(entry.question)}">${escapeHtml(entry.question.replace(/\s+/g, ' '))}</div><div class="question-answer-content">${renderUserMessageText(entry.answer)}</div></div>`).join('');
+}
+
 function renderAgentQuestionSegments(bodyEl, agentRun, fallbackContent) {
   const owner = bodyEl.closest('.msg.assistant');
   if (!owner) return false;
@@ -15211,12 +16065,22 @@ function renderAgentQuestionSegments(bodyEl, agentRun, fallbackContent) {
   const nodes = owner.yanQuestionSegments ||= [];
   let start = 0;
   const timeline = agentRun.timeline || [];
+  const mergedTimeline = [];
+  const settled = agentRun.status !== 'working';
   turns.forEach((turn, index) => {
     const keys = new Set(turn.beforeKeys || []);
     // Keys survive loader removal, timeline normalization and later tool results.
     let end = keys.size ? timeline.reduce((last, item, i) => keys.has(item.openCodeKey) ? i + 1 : last, start)
       : Math.min(timeline.length, turn.beforeLength || start);
     end = Math.max(start, end);
+    if (settled) {
+      mergedTimeline.push(...timeline.slice(start, end), {
+        type: 'question_answer', stage: 'work', entries: turn.entries,
+        openCodeKey: `question-answer:${turn.requestId || index}`
+      });
+      start = end;
+      return;
+    }
     let pair = nodes[index];
     if (!pair) {
       const assistant = document.createElement('div');
@@ -15239,13 +16103,18 @@ function renderAgentQuestionSegments(bodyEl, agentRun, fallbackContent) {
         .filter(item => !(item.type === 'progress' && item.variant === 'agent-loader'))
     });
     pair.rendered = true;
-    const markup = turn.entries.map(entry => `<div class="question-answer-entry"><div class="question-answer-prompt" title="${escapeAttr(entry.question)}">${escapeHtml(entry.question.replace(/\s+/g, ' '))}</div><div class="question-answer-content">${renderUserMessageText(entry.answer)}</div></div>`).join('');
+    const markup = agentQuestionAnswerMarkup(turn.entries);
     const userBody = pair.user.querySelector('.msg-body');
     if (userBody.innerHTML !== markup) userBody.innerHTML = markup;
     start = end;
   });
-  renderAgentRunBody(bodyEl, { ...agentRun, questionTurns: [], questionSegmentTail: true,
-    timeline: timeline.slice(start) }, fallbackContent);
+  if (settled) {
+    for (const pair of nodes) { pair.assistant.remove(); pair.user.remove(); }
+    nodes.length = 0;
+    mergedTimeline.push(...timeline.slice(start));
+  }
+  renderAgentRunBody(bodyEl, { ...agentRun, questionTurns: [], questionSegmentTail: !settled,
+    timeline: settled ? mergedTimeline : timeline.slice(start) }, fallbackContent);
   invalidateConversationTurns();
   return true;
 }
@@ -15285,7 +16154,7 @@ function renderAgentRunBody(bodyEl, agentRun, fallbackContent = '') {
   }
   const presentationMode = resolveAgentPresentationMode(agentRun.modelId, agentRun.presentationMode);
   const resolvedFallback = String(fallbackAgreement.text || '');
-  agentRunRenderState.set(bodyEl, { agentRun, fallbackContent: resolvedFallback });
+  agentRunRenderState.set(bodyEl, { agentRun, fallbackContent });
   const wasPinnedToBottom = activityBody
     ? activityBody.scrollHeight - activityBody.scrollTop - activityBody.clientHeight < 28
     : false;
@@ -15306,7 +16175,7 @@ function renderAgentRunBody(bodyEl, agentRun, fallbackContent = '') {
     bodyEl.querySelectorAll(':scope > .generated-image-result, :scope > .generated-video-result').forEach(element => element.remove());
     // Media previews follow the same bounded viewport as the work timeline;
     // walking every historical result here would defeat the render guard.
-    for (const item of timeline) {
+    for (const item of window.YanCodeMode.childTimeline(timeline, name => /(?:generate|edit)_(?:image|video)$/.test(name))) {
       if (item.type === 'tool_result' && item.ok) {
         renderGeneratedImagePreview(activityBody, item.output);
         renderGeneratedVideoPreview(activityBody, item.output);
@@ -15339,6 +16208,13 @@ function renderAgentRunBody(bodyEl, agentRun, fallbackContent = '') {
     renderControlledAppsFootnote(activityBody, agentRun);
   }
   renderAgentRunHeader(bodyEl, agentRun);
+  if (bodyEl.dataset.playbackSession) {
+    // Synthetic ask segments and a terminal partial-content fallback are not final replies.
+    const finalReply = agentRun.status === 'done' && !agentRun.questionSegment && agentRun.summaryStarted !== false
+      ? (fallbackContent || rawTimeline.filter(item => item.type === 'text' && item.stage === 'summary')
+        .map(item => item.content).join('\n\n') || agentRun.textContent || '') : '';
+    window.YanPreviewPlayback.bind(bodyEl, finalReply, bodyEl.dataset.playbackSession, currentChatSessionId);
+  }
   if (agentRun.status === 'working' && activityBody && wasPinnedToBottom) {
     activityBody.scrollTop = activityBody.scrollHeight;
   }
@@ -15619,6 +16495,7 @@ const TOOL_UI = {
   generate_image: { label: '生成图片', icon: 'image-plus' },
   generate_video: { label: '生成视频', icon: 'list-video' },
   create_handoff: { label: '创建工作区交接', icon: 'folder-arrow-left' },
+  new_session: { label: '开启新会话', icon: 'badge-terminal' },
   read_source_context: { label: '读取来源上下文', icon: 'folder-arrow-up' },
   change_workspace: { label: '切换工作区', icon: 'folder-arrow-left' },
   open_builtin_browser: { category: 'yan-browser' },
@@ -15679,6 +16556,7 @@ const TOOL_ICON_SVG = {
   'file-plus': '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H8C5.79086 2 4 3.79086 4 6V18C4 20.2091 5.79086 22 8 22H10M14 2L20 8V12M14 2V5C14 6.65685 15.3431 8 17 8H20M17 16V22M14 19H20"/></svg>',
   'book-check': '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12L20 5C20 3.3431 18.6569 2 17 2L7 2C5.3431 2 4 3.3431 4 5L4 20M10 22L6 22C4.8954 22 4 21.1046 4 20C4 18.8954 4.8954 18 6 18L10 18M8 6L8 14M14 19L16 21L20 17" fill="none"/></svg>',
   'square-terminal': '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3H18C19.6569 3 21 4.34315 21 6V18C21 19.6569 19.6569 21 18 21H6C4.34315 21 3 19.6569 3 18V6C3 4.34315 4.34315 3 6 3Z"/><path d="M7 7L11 11L7 15M13 17H17"/></svg>',
+  'badge-terminal': '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5L14.4 4.1L17.2 4.1L18.2 6.7L20.6 8.1L20.2 10.9L21.5 13.3L19.9 15.7L19.1 18.4L16.4 18.9L14.6 21L12 19.9L9.4 21L7.6 18.9L4.9 18.4L4.1 15.7L2.5 13.3L3.8 10.9L3.4 8.1L5.8 6.7L6.8 4.1L9.6 4.1Z"/><path d="M8 9.5L10.5 12L8 14.5M12.5 15H16"/></svg>',
   // Task working voice icons: Lucide bot + Keyline-style handshake geometry,
   // kept on the shared 24px grid with the app's 1.5px rounded stroke.
   bot: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>',
@@ -15776,6 +16654,7 @@ const MCP_DETAIL_TOOL_UI = Object.freeze({
   generate_image: { icon: 'image-plus', description: '使用配置好的图像模型生成或编辑图片。' },
   generate_video: { icon: 'list-video', description: '使用配置好的视频模型生成视频。' },
   create_handoff: { icon: 'folder-arrow-left', description: '在用户明确授权后进入另一个工作区的 Yan 任务并交接有限上下文。' },
+  new_session: { icon: 'badge-terminal', description: '用自然语言开启一个新会话，并交接有限上下文。' },
   read_source_context: { icon: 'folder-arrow-up', description: '读取由工作区交接绑定的来源任务中的一页上下文。' },
   schedule_refinement: { icon: 'sliders-horizontal', description: '为当前回合结束后排队一次有证据支持的 Continual Harness 改进。' },
   list_entries: { icon: 'filter', description: '读取可注入未来回合的 Continual Harness 条目（策略/记忆/技能/子代理）。' },
@@ -15946,6 +16825,81 @@ function imageReadSources(args = {}) {
   return [...new Set(paths)].map(path => ({filePath: /^(?:[A-Za-z]:[\\/]|\/)/.test(path) ? path : root + '/' + path}));
 }
 
+// Only these formats can be rendered by the in-app image surface. A `read`
+// call on any other file keeps its normal tool-result panel.
+const PREVIEWABLE_IMAGE_PATH = /\.(?:png|jpe?g|webp|gif)$/i;
+function imageReadSourcesForTool(toolName, args = {}) {
+  const action = parseToolIdentity(toolName).action;
+  if (action === 'read_image') return imageReadSources(args);
+  if (!['read', 'read_file', 'read_file_range'].includes(action)) return [];
+  const filePath = String(args?.filePath || args?.file_path || args?.path || '');
+  if (!PREVIEWABLE_IMAGE_PATH.test(filePath)) return [];
+  return imageReadSources({ path: filePath, workspace: args?.workspace });
+}
+
+function imageReadFileName(sources = []) {
+  const first = sources[0] || {};
+  if (first.assetId) return 'Yan 生成的图像';
+  return String(first.filePath || '').split(/[\\/]/u).pop();
+}
+
+function imageReadLabel(sources, toolState, running) {
+  const count = sources.length;
+  if (running) return count > 1 ? `正在读取${count}张图像` : '正在读取图像';
+  if (toolState === 'error') return '未能读取图像';
+  if (toolState === 'interrupted') return '已停止读取图像';
+  return count > 1 ? `已读取${count}张图像` : '已读取图像';
+}
+
+const pendingReadImageAssets = new Map();
+function createReadImageThumbnail(source) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'read-image-thumb';
+  button.setAttribute('aria-label', '查看 ' + imageReadFileName([source]));
+  const image = document.createElement('img');
+  image.className = 'attachment-card-thumb';
+  image.alt = ''; image.draggable = false; image.decoding = 'async';
+  image.loading = 'lazy';
+  button.append(image);
+  button.addEventListener('click', event => {
+    event.preventDefault(); event.stopPropagation();
+    window.yanImageOverlay.open(source);
+  });
+  image.onerror = () => { button.hidden = true; };
+  if (source.filePath) image.src = attachmentImageSrc(source.filePath);
+  else {
+    const id = source.assetId;
+    if (!pendingReadImageAssets.has(id)) pendingReadImageAssets.set(id,
+      api.readGeneratedImage(id).finally(() => pendingReadImageAssets.delete(id)));
+    pendingReadImageAssets.get(id).then(result => {
+      if (result?.dataUrl) image.src = result.dataUrl;
+      else button.hidden = true;
+    }).catch(() => { button.hidden = true; });
+  }
+  return button;
+}
+
+function applyImageReadRow(step, sources, toolState, ui) {
+  const running = toolState === 'running';
+  const label = imageReadLabel(sources, toolState, running);
+  const fileName = imageReadFileName(sources);
+  step.classList.add('image-read-row');
+  step.open = false;
+  step.innerHTML = `
+    <summary class="tc-header">
+      <span class="tc-icon-svg" data-icon="${escapeAttr(ui.iconKey)}">${ui.icon}</span>
+      <span class="tc-name">${escapeHtml(label)}</span>
+      ${fileName ? `<span class="tc-preview">${escapeHtml(fileName)}</span>` : ''}
+      ${toolState === 'error' ? '<span class="tc-command-failure">读取失败</span>' : ''}
+    </summary>`;
+  const strip = document.createElement('div');
+  strip.className = 'read-image-strip';
+  strip.append(...sources.map(createReadImageThumbnail));
+  step.append(strip);
+  setToolContainerState(step, toolState);
+}
+
 document.addEventListener('click', event => {
   const thumbnail = event.target.closest?.('[data-read-image-source]');
   if (thumbnail) {
@@ -16016,13 +16970,19 @@ function renderGeneratedVideoPreview(body, resultRaw) {
   const mediaRoot = body.closest('.msg-body') || body;
   const duplicate = Array.from(mediaRoot.querySelectorAll('.generated-video-result'))
     .some(item => item.dataset.url === url);
-  if (!/^https:\/\//i.test(url) || duplicate) return;
+  const local = /^file:\/\/\/[^?#]*\/generated-videos\/([a-f0-9]{32}\.(?:mp4|webm|mov))$/i.exec(url);
+  if ((!/^https:\/\//i.test(url) && !local) || duplicate) return;
   const preview = document.createElement('div');
   preview.className = 'generated-video-result';
   preview.dataset.url = url;
   const video = document.createElement('video');
   video.className = 'generated-video-preview';
-  video.src = url;
+  if (local) {
+    api.generatedVideoUrl(local[1]).then(verified => {
+      if (verified) video.src = verified;
+      else preview.remove();
+    }).catch(() => preview.remove());
+  } else video.src = url;
   video.controls = true;
   video.preload = 'metadata';
   video.playsInline = true;
@@ -16804,7 +17764,7 @@ function pluginWorkUi(name, args = {}) {
 
 function genericMcpName(name) {
   const identity = parseToolIdentity(name);
-  if (['create_handoff', 'read_source_context'].includes(identity.action) && (!identity.server || identity.server === 'yan_session')) return 'Yan Session';
+  if (['create_handoff', 'new_session', 'read_source_context'].includes(identity.action) && (!identity.server || identity.server === 'yan_session')) return 'Yan Session';
   // These bundled management tools use the shared MCP row; their siblings
   // keep their existing skill, media, session and browser presentations.
   const bundledManagement = {
@@ -16912,6 +17872,11 @@ function buildToolStepElement(toolName, args, resultRaw = '', ok = null, phase =
   step.classList.add('is-' + toolState);
   step.dataset.toolState = toolState;
   step.dataset.commandTool = String(commandTool);
+  const imageSources = imageReadSourcesForTool(toolName, args);
+  if (imageSources.length) {
+    applyImageReadRow(step, imageSources, toolState, ui);
+    return step;
+  }
   const workUi = TOOL_UI[parseToolIdentity(toolName).action];
   if (workUi?.workRow) {
     step.innerHTML = `<summary class="tc-header"><span class="tc-icon-svg" data-icon="${escapeAttr(ui.iconKey)}">${ui.icon}</span><span class="tc-name">${escapeHtml(workUi.label)}</span>${toolState === 'error' ? `<span class="tc-command-failure">${escapeHtml(workUi.error)}</span>` : ''}</summary><div class="tc-body"></div>`;
@@ -17476,6 +18441,12 @@ async function manuallyCompressContext() {
   }
 }
 
+// The context panel is also opened from the composer's "status" command, and
+// that opening click would reach the document-level close listener below. The
+// open stamp lets that single click be ignored without a timing window that
+// could swallow a genuine outside click.
+let contextPanelOpenedAt = 0;
+
 function setContextRingPanelOpen(open, { refresh = false } = {}) {
   const panel = $('#contextRingPanel');
   if (!panel) return;
@@ -17483,6 +18454,7 @@ function setContextRingPanelOpen(open, { refresh = false } = {}) {
   // Anchor every state change to the task it happened in, so the background
   // updates that follow an explicit open do not immediately close it again.
   contextPanelTaskKey = contextPanelTaskKeyForCurrent();
+  if (desired) contextPanelOpenedAt = performance.now();
   if (refresh && desired) setTokenUsagePanelOpen(false);
   contextRingPanelOpen = desired && hasContextConversation();
   if (contextRingPanelOpen && tokenUsagePanelOpen) setTokenUsagePanelOpen(false);
@@ -17586,6 +18558,12 @@ function setupContextRing() {
     const next = !contextRingPanelOpen;
     setContextRingPanelOpen(next, { refresh: next });
     if (!next) input.focus({ preventScroll: true });
+  });
+  document.addEventListener('click', event => {
+    if (!contextRingPanelOpen) return;
+    if (Number(event.timeStamp) <= contextPanelOpenedAt) return;
+    if (event.target.closest?.('#contextRingPanel, #composerContext')) return;
+    setContextRingPanelOpen(false);
   });
   syncContextPanelPreference();
 }
@@ -20202,11 +21180,70 @@ function bindTaskGit() {
 }
 
 const fullChatParking = document.createComment('agent-chat-home');
+let panelChatBookmark = null;
+function bookmarkPanelChat() {
+  const sc = $('#chatScroll');
+  if (!sc.clientHeight || !currentChatSessionId()) return;
+  const rect = sc.getBoundingClientRect();
+  const atBottom = isChatNearBottom(24);
+  const anchor = atBottom ? null : [...$('#messages').children].find(el => el.getBoundingClientRect().bottom > rect.top);
+  panelChatBookmark = { sessionId: currentChatSessionId(), atBottom, top: sc.scrollTop,
+    anchor, offset: anchor ? (anchor.getBoundingClientRect().top - rect.top) * sc.offsetHeight / rect.height : 0 };
+  cancelChatScrollRestore();
+  stopSessionEntryFollow?.();
+}
+function restorePanelChat() {
+  const saved = panelChatBookmark;
+  panelChatBookmark = null;
+  const sc = $('#chatScroll');
+  if (!sc.clientHeight) return;
+  const apply = () => {
+    let top = sc.scrollHeight;
+    if (saved?.sessionId === currentChatSessionId() && !saved.atBottom) {
+      const rect = sc.getBoundingClientRect();
+      if (!rect.height) return;
+      top = saved.anchor?.isConnected ? sc.scrollTop + (saved.anchor.getBoundingClientRect().top - rect.top) * sc.offsetHeight / rect.height - saved.offset : saved.top;
+    }
+    sc.scrollTo({ top, behavior: 'instant' });
+    turnScaleOffsetCache.at = 0;
+    scheduleTurnScaleUpdate();
+  };
+  apply();
+  // Split-view width/height can keep changing after the tab is visible.
+  followSessionEntryBottom(apply);
+}
 $('#chatMainColumn').before(fullChatParking);
+const fullChatActionHomes = [ 'taskBarMoreBtn', 'taskCapsuleBtn'].map(id => {
+  const button = document.getElementById(id);
+  const home = document.createComment(`${id}-home`);
+  button.before(home);
+  return { button, home };
+});
+function syncFullChatActions(selected) {
+  const slot = $('#rightSidebarTaskActions');
+  const moved = fullChatActionHomes[0].button.parentElement === slot;
+  if (selected !== moved) {
+    closeTaskActionsMenu();
+    closeTaskCapsulePanel();
+  }
+  for (const { button, home } of fullChatActionHomes) {
+    if (selected) {
+      if (button.parentElement !== slot) slot.appendChild(button);
+    } else if (button.parentNode !== home.parentNode) home.after(button);
+  }
+  slot.hidden = !selected;
+  $('#rightSidebarNewTask').hidden = !browserFocusMode;
+}
 function syncFullChatTab() {
   const selected = browserFocusMode && fullChatSelected;
-  if (browserFocusMode && !selected) closeTaskCapsulePanel();
   const app = $('#app');
+  const wasPanelOnly = app.classList.contains('browser-focus-mode');
+  const panelOnly = browserFocusMode && !selected;
+  const wasAgent = app.classList.contains('full-agent-chat');
+  if (!wasPanelOnly && (panelOnly || wasAgent !== selected)) bookmarkPanelChat();
+  if (selected) window.YanPanelMessageDock?.close();
+  if (!window.YanPanelMessageDock?.opened) syncFullChatActions(selected);
+  if (browserFocusMode && !selected) closeTaskCapsulePanel();
   app.classList.toggle('full-agent-chat', selected);
   app.classList.toggle('browser-focus-mode', browserFocusMode && !selected);
   const chat = $('#chatMainColumn');
@@ -20217,7 +21254,9 @@ function syncFullChatTab() {
     $('#rightSidebar .rs-content').appendChild(host);
   }
   if (selected) {
-    if (chat.parentNode !== host) host.appendChild(chat);
+    if (chat.parentNode !== host) {
+      host.appendChild(chat);
+    }
     chat.style.width = '100%';
   } else {
     if (chat.parentNode !== fullChatParking.parentNode) fullChatParking.after(chat);
@@ -20225,6 +21264,8 @@ function syncFullChatTab() {
   }
   host.hidden = !selected;
   $('#rightSidebarTabStrip [data-agent-chat-tab]')?.setAttribute('aria-selected', String(selected));
+  syncBrowserFocusComposerAvailability();
+  if (!panelOnly && (wasPanelOnly || wasAgent !== selected)) restorePanelChat();
 }
 
 function ensureFullscreenPanelContent() {
@@ -20237,20 +21278,17 @@ function ensureFullscreenPanelContent() {
   renderRightSidebarTabs();
 }
 
-// The full-screen right panel carries an "Agent" tab whose label mirrors the
-// active task title. Switching tasks in the left sidebar used to leave that
-// label stale until an unrelated tab click rebuilt the strip, so refresh just
-// the label in place whenever the task context changes.
+// Keep the icon-only Agent tab's tooltip and accessible name in task context.
 function syncAgentChatTabLabel() {
   const button = $('#rightSidebarTabStrip [data-agent-chat-tab]');
   if (!button) return;
   const title = state.currentSession?.title || '新聊天';
-  const label = button.querySelector('.rs-work-tab-label');
-  if (label && label.textContent !== title) label.textContent = title;
   if (button.title !== title) button.title = title;
+  button.setAttribute('aria-label', `Agent · ${title}`);
 }
 
 const RIGHT_SIDEBAR_TOOLS = Object.freeze({
+  'nested-session': { label: '子会话', icon: window.YanNestedTaskNav.icon },
   files: { label: '文件', icon: window.YanProjectFiles.folderIcon },
   'image-editor': {
     label: '用户附件',
@@ -20287,6 +21325,7 @@ function setRightSidebarAddMenuOpen(open) {
 // instead of leaving a stray "新标签页" behind.
 function findBlankBrowserTab() {
   return openRightSidebarTabs.find(tab => tab.type === 'browser'
+    && !tab.playback
     && tab.agentOwned !== true
     && !tab.poppedOut
     && rightSidebarTabBelongsToCurrentTask(tab)
@@ -20310,6 +21349,9 @@ function rightSidebarTabIconMarkup(tab) {
   if (tab?.filePath) return window.YanProjectFiles.icon(tab.filePath);
   const meta = RIGHT_SIDEBAR_TOOLS[tab?.type];
   if (!meta) return '';
+  if (tab.type === 'browser' && browserTabControllers.get(tab.id)?.agentControlActive) {
+    return `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="cursor-click"><path d="M12.1748 5.76261L13.9549 3.98724M7.88236 4.69633L6.98121 2M4.70404 7.86707L2 6.96809M5.77258 12.14803L3.99248 13.9234M9.26992 9.88622L13.0143 21.6534C13.1515 22.0847 13.7482 22.1234 13.9403 21.7136L16.4099 16.4449C16.4625 16.3328 16.5551 16.2442 16.6697 16.1967L21.6933 14.1113C22.1184 13.9348 22.0964 13.3269 21.6597 13.1814L9.90251 9.26472C9.51618 9.13602 9.14671 9.49902 9.26992 9.88622Z"/></svg>`;
+  }
   if (tab.type === 'browser' && tab.favicon) {
     return `<img class="rs-tab-favicon" data-rs-tab-favicon="${escapeAttr(tab.id)}" src="${escapeAttr(tab.favicon)}" alt="" />`;
   }
@@ -20346,6 +21388,8 @@ function rightSidebarTabStripCapacity({ overflowVisible = false } = {}) {
   const gap = Math.max(0, parseFloat(style.columnGap || style.gap) || 0);
   const panelButton = $('#rightDockLaunch');
   const controls = [
+    $('#rightSidebarNewTask')?.hidden ? null : $('#rightSidebarNewTask'),
+    $('#rightSidebarTaskActions')?.hidden ? null : $('#rightSidebarTaskActions'),
     overflowVisible ? overflowWrap : null,
     addWrap?.classList.contains('hidden') ? null : addWrap,
     panelButton?.parentElement === tabbar ? panelButton : null,
@@ -20402,8 +21446,10 @@ function syncRightSidebarTabLayout() {
     overflowWrap.classList.toggle('hidden', !overflowVisible);
     const available = rightSidebarTabStripCapacity({ overflowVisible });
     if (!available) break;
+    const pinnedWidth = units.reduce((sum, unit, index) => sum + (pinned[index]
+      ? (unit.classList.contains('rs-agent-tab-unit') ? 32 : tabWidth) + gap : 0), 0);
     const pinnedCount = pinned.filter(Boolean).length;
-    const remaining = Math.max(0, available - pinnedCount * (tabWidth + gap));
+    const remaining = Math.max(0, available - pinnedWidth);
     const nonPinnedTotal = units.length - pinnedCount;
     const visibleNonPinned = Math.min(nonPinnedTotal, Math.max(0, Math.floor((remaining + gap) / (tabWidth + gap))));
     const chosen = new Set();
@@ -20464,7 +21510,7 @@ function renderRightSidebarTabs() {
   if (!strip) return;
   strip.innerHTML = tabs.map(tab => {
     const meta = RIGHT_SIDEBAR_TOOLS[tab.type];
-    const active = tab.id === activeRightSidebarTab;
+    const active = tab.id === activeRightSidebarTab && !(browserFocusMode && fullChatSelected);
     const label = String(tab.label || meta.label);
     const icon = rightSidebarTabIconMarkup(tab);
     const popped = tab.type === 'browser' && !!tab.poppedOut;
@@ -20480,7 +21526,7 @@ function renderRightSidebarTabs() {
 
   if (browserFocusMode) {
     const title = state.currentSession?.title || '新聊天';
-    strip.insertAdjacentHTML('afterbegin', `<div class="rs-tab-unit${fullChatSelected ? ' active' : ''}"><button type="button" class="rs-work-tab${fullChatSelected ? ' active' : ''}" data-agent-chat-tab role="tab" aria-selected="${fullChatSelected}" title="${escapeAttr(title)}"><span class="rs-work-tab-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2Z"/>  <path d="M12 7.60279L12.4521 10.5685M15.9543 7L16.4064 9.96574"/></svg></span><span class="rs-work-tab-label">${escapeHtml(title)}</span></button></div>`);
+    strip.insertAdjacentHTML('afterbegin', `<div class="rs-tab-unit rs-agent-tab-unit${fullChatSelected ? ' active' : ''}"><button type="button" class="rs-work-tab rs-agent-chat-tab${fullChatSelected ? ' active' : ''}" data-agent-chat-tab role="tab" aria-selected="${fullChatSelected}" aria-label="Agent · ${escapeAttr(title)}" title="${escapeAttr(title)}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="message"><path d="M4.5686 16.353 C2.915 14.8839 2 12.9769 2 11 C2 6.5817 6.4772 3 12 3 C17.5228 3 22 6.5817 22 11 C22 15.4183 17.5228 19 12 19 C11.1845 19 10.3721 18.9202 9.5808 18.7624 L5 21 L4.5686 16.353 Z" fill="none"/></svg></button></div>`);
   }
   const hasOpenTabs = tabs.length > 0;
   $('#rightSidebarAddWrap')?.classList.toggle('hidden', !hasOpenTabs);
@@ -20555,13 +21601,17 @@ function updateBrowserTabFavicon(tabId, favicons = []) {
   const favicon = candidates.map(normalizeBrowserTabFavicon).find(Boolean) || '';
   if ((tab.favicon || '') === favicon) return;
   tab.favicon = favicon;
+  syncBrowserTabIcon(tabId);
+}
 
-  const unit = $(`[data-rs-tab-unit="${CSS.escape(tabId)}"]`);
-  const iconHost = unit?.querySelector('.rs-work-tab-icon');
-  if (!iconHost) return;
-  iconHost.innerHTML = favicon
-    ? `<img class="rs-tab-favicon" data-rs-tab-favicon="${tab.id}" src="${escapeAttr(favicon)}" alt="" />`
-    : RIGHT_SIDEBAR_TOOLS.browser.icon;
+function syncBrowserTabIcon(tabId) {
+  const tab = openRightSidebarTabs.find(item => item.id === tabId && item.type === 'browser');
+  if (!tab) return;
+  // Ownership changes only the icon. Rebuilding the entire strip here also
+  // reapplies panel visibility/inert state while a new guest is attaching.
+  for (const host of $$(`[data-rs-tab-unit="${CSS.escape(tabId)}"] .rs-work-tab-icon, [data-rs-overflow-tab="${CSS.escape(tabId)}"] .rs-work-tab-icon`)) {
+    host.innerHTML = rightSidebarTabIconMarkup(tab);
+  }
 }
 
 function getActiveRightSidebarTab() {
@@ -20675,7 +21725,7 @@ function rehydrateBrowserPopoutTab(tabId, tabs = []) {
 }
 
 async function popOutBrowserTab(tab, anchor = null) {
-  if (!tab || tab.type !== 'browser' || tab.poppedOut) return false;
+  if (!tab || tab.type !== 'browser' || tab.poppedOut || tab.playback) return false;
   const controller = getBrowserTabController(tab.id);
   if (tab.agentOwned || controller?.agentControlActive) {
     toast('Agent 正在使用此标签页，暂时无法移到独立窗口');
@@ -20733,6 +21783,7 @@ function rightSidebarTabIdForTask(tool, ownerSessionId) {
 }
 
 function createRightSidebarTab(tool, options = {}) {
+  if (NESTED_PANEL_SESSION_ID) return null;
   const ownerSessionId = tool === 'browser'
     ? String(options.agentSessionId || options.sessionId || currentRightSidebarTaskId())
     : currentRightSidebarTaskId();
@@ -20754,8 +21805,11 @@ function createRightSidebarTab(tool, options = {}) {
   }
   if (tool !== 'browser') return null;
   const wantsAgentTab = options.agentOwned === true || !!options.agentRunId;
-  if (wantsAgentTab) {
+  let replacedSelectedBlank = false;
+  if (wantsAgentTab || options.playback) {
     // An agent tab needs its own controller lease; only consume the placeholder.
+    const blank = findBlankBrowserTab();
+    replacedSelectedBlank = !!blank && blank.id === activeRightSidebarTab;
     takeBlankBrowserTab();
   } else {
     // A new user page takes over the fresh empty tab, exactly like a browser
@@ -20780,9 +21834,11 @@ function createRightSidebarTab(tool, options = {}) {
   const tab = {
     id: `browser-${number}`,
     type: 'browser',
-    label: '新标签页',
+    label: options.playback ? (options.playbackLabel || '预览') : '新标签页',
+    playback: !!options.playback,
     favicon: '',
     ownerSessionId,
+    panelOwnerSessionId: String(options.panelOwnerSessionId || ''),
     agentRunId: String(options.agentRunId || ''),
     agentWorkspace: String(options.agentWorkspace ?? options.workspace ?? currentBrowserScope().workspace),
     agentSessionId: ownerSessionId,
@@ -20795,7 +21851,15 @@ function createRightSidebarTab(tool, options = {}) {
     agentOwned: options.agentOwned === true || !!options.agentRunId
   };
   openRightSidebarTabs.push(tab);
-  createBrowserTabController(tab);
+  createBrowserTabController(tab, options.playback);
+  // Preserve selection when replacing the user's already-selected new-tab
+  // page, including manual exposure. Otherwise removing the placeholder sets
+  // selection to null and the new tab has a title but no visible panel.
+  // This does not expose a closed sidebar or steal another task's selection.
+  if (replacedSelectedBlank && rightSidebarTabBelongsToCurrentTask(tab)) {
+    activeRightSidebarTab = tab.id;
+    lastActiveBrowserTabId = tab.id;
+  }
   return tab;
 }
 
@@ -20827,8 +21891,6 @@ function activateRightSidebarTab(tabId, { forceReview = false } = {}) {
       syncBrowserPopoutState(tab);
     } else {
       syncBrowserViewport(tab.id);
-      const controller = getBrowserTabController(tab.id);
-      if (controller && !controller.currentUrl) void renderBrowserStartRecent(controller);
     }
   }
   if (tab.type === 'subagents') renderSubagentUi();
@@ -20836,6 +21898,7 @@ function activateRightSidebarTab(tabId, { forceReview = false } = {}) {
 }
 
 function openRightSidebarTool(tool, { reuseBrowser = false } = {}) {
+  if (NESTED_PANEL_SESSION_ID) return false;
   if (!RIGHT_SIDEBAR_TOOLS[tool]) return false;
   if (tool === 'files') window.YanProjectFiles.sync({ reopen: !visibleRightSidebarTabs().some(tab => tab.type === 'files') || $('#app').classList.contains('rs-hidden') });
   if (tool === 'review') {
@@ -20879,6 +21942,35 @@ function openBrowserUrlInNewTab(url) {
   return true;
 }
 
+// The tab is named after the page itself, like a normal browser tab.
+function playbackTabLabel(url) {
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).at(-1) || '');
+    return last || '预览';
+  } catch { return '预览'; }
+}
+
+window.openPlaybackPreviewTab = async function (url) {
+  const sessionId = currentRightSidebarTaskId();
+  const partition = await api.browserPreparePlayback(url, sessionId);
+  if (sessionId !== currentRightSidebarTaskId()) throw new Error('当前任务已切换');
+  const tab = createRightSidebarTab('browser', { sessionId, playback: partition, playbackLabel: playbackTabLabel(url) });
+  try {
+    activateRightSidebarTab(tab.id);
+    const controller = getBrowserTabController(tab.id);
+    await controller.readyForPlayback;
+    if (controller.destroyed) throw browserTabClosedError();
+    await api.browserLoadPlayback(controller.webview.getWebContentsId(), sessionId);
+    if (controller.destroyed || sessionId !== currentRightSidebarTaskId()) throw new Error('预览标签已关闭或任务已切换');
+    controller.pendingNavigation = null;
+    syncBrowserLoadingState(controller);
+    syncBrowserViewport(tab.id, { immediate: true });
+  } catch (error) {
+    closeRightSidebarTool(tab.id);
+    throw error;
+  }
+};
+
 function closeRightSidebarTool(tool) {
   const index = openRightSidebarTabs.findIndex(tab => tab.id === tool);
   if (index < 0) return false;
@@ -20893,7 +21985,7 @@ function closeRightSidebarTool(tool) {
   const visibleBefore = visibleRightSidebarTabs();
   const visibleIndex = visibleBefore.findIndex(tab => tab.id === tool);
   const [closedTab] = openRightSidebarTabs.splice(index, 1);
-  if (closedTab.type === 'files') window.YanProjectFiles.closeTab(closedTab);
+  if (closedTab.type === 'nested-session') window.YanNestedPanels.close(closedTab);
   if (closedTab.type === 'image-editor') window.YanImageEditor?.reset();
   if (closedTab.type === 'review') {
     rsReviewRenderVersion++;
@@ -20976,7 +22068,7 @@ function createBrowserTabDragOverlay() {
 }
 
 function browserTabDragAllowed(tab) {
-  if (!tab || tab.type !== 'browser' || tab.poppedOut) return false;
+  if (!tab || tab.type !== 'browser' || tab.poppedOut || tab.playback) return false;
   const controller = getBrowserTabController(tab.id);
   if (!controller || !String(controller.currentUrl || '').trim()) return false;
   return !tab.agentOwned && !controller.agentControlActive;
@@ -21372,6 +22464,7 @@ $$('.sheet-nav-btn').forEach(btn => {
 const visibleSettingsTabButtons = () => $$('#settingsSidebarNav .sheet-nav-btn:not([disabled])');
 
 const SETTINGS_TAB_META = Object.freeze({
+  'code-mode': { title: 'Code-Mode', description: '' },
   'intelligent-ui': { title: 'Intelligent UI', description: '实验室功能 · 在对话中完成任务的小程序' },
   archived: { title: '已归档的聊天', description: '' },
   worktrees: { title: 'Worktrees', description: '' },
@@ -21457,6 +22550,9 @@ function setNestedSubagentModelMenuOpen(open) {
   modelPickerDraft.supplierId = current?.supplierId || '';
   modelPickerDraft.modelId = current?.modelId || '';
   renderModelPickerChoices();
+  // The settings pill reuses the composer menu; refresh it so a Magpie group
+  // added by the plugin after startup is present here too.
+  void refreshQuickModels({ showLoading: true });
   setModelQuickView('models', { focus: false });
 }
 
@@ -21484,12 +22580,7 @@ async function syncNestedSettings() {
   state.config.nestedSessions = prefs;
   const enabled = prefs.enabled === true;
   $('#nestedSessionsEnabled').checked = enabled;
-  const styleSection = document.querySelector('.nested-sessions-style-section');
-  if (styleSection) styleSection.hidden = !enabled;
-  document.querySelectorAll('[name="nestedSessionsStyle"]').forEach(input => {
-    input.checked = input.value === prefs.style;
-    input.closest('.nested-style-card').classList.toggle('is-selected', input.checked);
-  });
+
 }
 $('#nestedSessionsAboutDialog')?.addEventListener('click', event => {
   if (event.target === event.currentTarget) event.currentTarget.close();
@@ -21526,9 +22617,9 @@ $('#nestedAboutNext')?.addEventListener('click', () => {
 });
 document.addEventListener('change', async event => {
   const input = event.target;
-  if (!(input instanceof HTMLInputElement) || (input.name !== 'nestedSessionsStyle' && input.id !== 'nestedSessionsEnabled')) return;
+  if (!(input instanceof HTMLInputElement) || input.id !== 'nestedSessionsEnabled') return;
   try {
-    const prefs = { enabled: $('#nestedSessionsEnabled').checked, style: document.querySelector('[name="nestedSessionsStyle"]:checked')?.value || 'tree' };
+    const prefs = { enabled: $('#nestedSessionsEnabled').checked };
     state.config.nestedSessions = await api.nestedPreferences(prefs);
     await syncNestedSettings();
   } catch (error) { toast(error.message); await syncNestedSettings(); }
@@ -22933,6 +24024,7 @@ function findConnectionInCache(connectionId) {
 }
 
 function modelCatalogSourceLabel(model = {}) {
+  if (model.source === 'magpie') return 'Magpie';
   if (model.source === 'glm-official-supplement') return 'GLM 官方补充';
   if (model.source === 'official-supplement' || model.source === 'official-media-catalog') return '官方补充';
   if (model.source === 'custom') return '自定义';
@@ -22949,13 +24041,16 @@ async function renderModelGrid(cfg) {
   try {
     const result = await api.listQuickModels();
     models = Array.isArray(result?.models) ? result.models : [];
+    if (result?.magpie) state.magpie = result.magpie;
   } catch (error) {
     grid.innerHTML = `<div class="session-empty">模型加载失败：${escapeHtml(error.message)}</div>`;
     return;
   }
 
-  const textProviderId = cfg.agentModel ? String(cfg.agentModel.providerId || '') : String(cfg.api?.provider || '');
-  const textModelId = cfg.agentModel ? String(cfg.agentModel.modelId || '') : String(cfg.api?.model || '');
+  const magpie = state.magpie?.active ? state.magpie : null;
+  const textProviderId = magpie ? String(magpie.providerId || '') : (cfg.agentModel ? String(cfg.agentModel.providerId || '') : String(cfg.api?.provider || ''));
+  const textModelId = magpie ? String(magpie.selected?.modelId || '') : (cfg.agentModel ? String(cfg.agentModel.modelId || '') : String(cfg.api?.model || ''));
+  const textSupplierId = magpie ? String(magpie.supplierId || '') : String(cfg.agentModel?.supplierId || '');
   const groups = [
     { id: 'text', title: '文本' },
     { id: 'image', title: '生图' },
@@ -22968,7 +24063,7 @@ async function renderModelGrid(cfg) {
       const active = group.id === 'text'
         ? model.providerId === textProviderId
           && model.id === textModelId
-          && (!cfg.agentModel?.supplierId || cfg.agentModel.supplierId === model.supplierId)
+          && (!textSupplierId || textSupplierId === model.supplierId)
         : cfg.media?.[`${group.id}Provider`] === model.providerId
           && cfg.media?.[`${group.id}Model`] === model.id
           && (!cfg.media?.[`${group.id}SupplierId`] || cfg.media[`${group.id}SupplierId`] === model.supplierId);
@@ -22999,6 +24094,13 @@ async function renderModelGrid(cfg) {
       const nextConfig = await api.setModelRole(providerId, id, modelType, card.dataset.supplier || '');
       if (nextConfig?.error) { toast(nextConfig.error); return; }
       state.config = nextConfig;
+      if (providerId === 'magpie-runtime') {
+        const refreshed = await api.listQuickModels().catch(() => null);
+        if (refreshed && Array.isArray(refreshed.models)) {
+          quickModelsCache = refreshed;
+          state.magpie = refreshed.magpie || null;
+        }
+      }
       await renderModelGrid(state.config);
       renderModelBadge();
       const name = models.find(model => model.providerId === providerId && model.id === id)?.name || id;
@@ -23611,6 +24713,7 @@ async function refreshMainModels() {
     const payload = await api.listMainModels();
     if (seq !== mainModelRefreshSeq) return;
     mainModelCache = Array.isArray(payload?.models) ? payload.models : [];
+    if (payload?.magpie) state.magpie = payload.magpie;
   } catch (error) {
     if (seq !== mainModelRefreshSeq) return;
     list.innerHTML = `<div class="main-model-empty">读取失败：${escapeHtml(error?.message || error || '未知错误')}</div>`;
@@ -23627,6 +24730,13 @@ async function selectMainModel(model) {
     const nextConfig = await api.setModelRole(model.providerId, model.id, 'text', model.supplierId);
     if (nextConfig?.error) throw new Error(nextConfig.error);
     state.config = nextConfig;
+    if (model.providerId === 'magpie-runtime') {
+      const refreshed = await api.listQuickModels().catch(() => null);
+      if (refreshed && Array.isArray(refreshed.models)) {
+        quickModelsCache = refreshed;
+        state.magpie = refreshed.magpie || null;
+      }
+    }
     renderModelBadge();
     renderMainModels();
     toast(`主模型已切换为 ${model.name || model.id}`);
@@ -23786,6 +24896,10 @@ function renderModelPickerPage() {
 
 function renderModelPickerWizard() {
   renderModelPickerChoices();
+  const allowPersistent = modelPickerTarget === 'task' && canUsePersistent(modelPickerDraft);
+  const choice = $('#modelReasoningChoices [data-reasoning-mode="persistent"]');
+  if (choice) choice.hidden = !allowPersistent;
+  if (!allowPersistent && modelPickerDraft.reasoningSpeed === 'persistent' && $('#modelPickerDialog')?.open) modelPickerDraft.reasoningSpeed = 'medium';
   renderReasoningSpeedControl(modelPickerDraft.reasoningSpeed, { updateBadge: false });
   renderModelPickerPage();
 }
@@ -23819,6 +24933,8 @@ async function refreshQuickModels({ showLoading = false } = {}) {
     const payload = await api.listQuickModels();
     if (sequence !== modelPickerRefreshSequence) return null;
     quickModelsCache = payload && Array.isArray(payload.models) ? payload : { models: [] };
+    state.magpie = quickModelsCache.magpie || null;
+    renderModelBadge();
     renderModelPickerWizard();
     setModelPickerMenuNotice();
     return payload;
@@ -23952,6 +25068,7 @@ async function selectModelFromMenu(option) {
     modelPickerDraft.providerId = String(selectedModel.providerId || '');
     modelPickerDraft.supplierId = String(selectedModel.supplierId || '');
     modelPickerDraft.modelId = String(selectedModel.id || '');
+    modelPickerDraft.reasoningSpeed = getReasoningSpeedMode();
     renderModelBadge();
     toast(`模型已切换为 ${selectedModel.name || selectedModel.id}`);
     modelPickerSaving = false;
@@ -24041,11 +25158,12 @@ const REASONING_SPEED_UI = Object.freeze({
   medium: { label: '中', toast: '推理强度已切换为中' },
   high: { label: '高', toast: '推理强度已切换为高' },
   xhigh: { label: '极高', toast: '推理强度已切换为极高' },
-  max: { label: '最高', toast: '推理强度已切换为最高' }
+  max: { label: '最高', toast: '推理强度已切换为最高' },
+  persistent: { label: 'Persistent', toast: '当前任务已切换为 Persistent' }
 });
 document.addEventListener('click', event => {
   const button = event.target.closest('.agent-subagent-status');
-  if (button) subagentPanel.openRoot(button.dataset.subagentId || '');
+  if (button && !button.classList.contains('agent-nested-session-status')) subagentPanel.openRoot(button.dataset.subagentId || '');
 });
 document.addEventListener('click', event => {
   const pill = event.target.closest('#nestedSubagentModelPill');
@@ -24059,7 +25177,9 @@ document.addEventListener('click', event => {
   }
 });
 const REASONING_SPEED_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
-const REASONING_FLOWER_LIT_COUNT = Object.freeze({ low: 1, medium: 2, high: 3, xhigh: 4, max: 5 });
+// Persistent is a main-task slider stop, not a reasoning.effort value.
+const PERSISTENT_REASONING_ORDER = Object.freeze([...REASONING_SPEED_ORDER, 'persistent']);
+const REASONING_FLOWER_LIT_COUNT = Object.freeze({ low: 1, medium: 2, high: 3, xhigh: 4, max: 5, persistent: 5 });
 const REASONING_FLOWER_PETAL_PATHS = Object.freeze([
   'M9.6 5.2162C9.6 3.8907 10.6745 2.8162 12 2.8162C13.3255 2.8162 14.4 3.8907 14.4 5.2162C14.4 6.5417 13.3255 7.6162 12 7.6162C10.6745 7.6162 9.6 6.5417 9.6 5.2162Z',
   'M16.7329 10.3986C16.7329 9.0731 17.8074 7.9986 19.1329 7.9986C20.4584 7.9986 21.5329 9.0731 21.5329 10.3986C21.5329 11.7241 20.4584 12.7986 19.1329 12.7986C17.8074 12.7986 16.7329 11.7241 16.7329 10.3986Z',
@@ -24087,15 +25207,23 @@ function renderReasoningFlower(mode) {
 
 const LEGACY_REASONING_SPEED_MODES = Object.freeze({ fast: 'low', balanced: 'medium', smart: 'high' });
 
+function canUsePersistent(selection = getAgentModelSelection(), session = state.currentSession) {
+  if (!session || state.magpie?.active || !['standard', 'uncensored'].includes(session.agentPreset || 'standard')) return false;
+  // Do not infer the wire route from cached settings; the kernel checks the actual route before sending.
+  return !!globalThis.YanGptModelProfile?.isPersistentModel(selection?.modelId);
+}
+
 function getReasoningSpeedMode(session = state.currentSession) {
   const apiConfig = state.config?.api || {};
   const value = String(session?.reasoningMode || apiConfig.reasoningSpeed || '');
+  if (value === 'persistent' && !canUsePersistent(getAgentModelSelection(session), session)) return 'medium';
   if (REASONING_SPEED_UI[value]) return value;
   if (LEGACY_REASONING_SPEED_MODES[value]) return LEGACY_REASONING_SPEED_MODES[value];
   return apiConfig.thinking ? 'high' : 'medium';
 }
 
 function getReasoningSpeedBillingNote(mode) {
+  if (mode === 'persistent') return '需接口支持 Responses 持续推理。最长 24 小时，等待工具也计时。请保持 Yan 在线，可能增加费用。';
   const selection = getAgentModelSelection();
   const provider = selection.providerId;
   const model = selection.modelId;
@@ -24109,9 +25237,20 @@ function getReasoningSpeedBillingNote(mode) {
   return '';
 }
 
-function reasoningModeFromProgress(progress) {
+function getReasoningSliderOrder() {
+  return modelPickerTarget === 'task' && canUsePersistent() ? PERSISTENT_REASONING_ORDER : REASONING_SPEED_ORDER;
+}
+
+function reasoningModeFromProgress(progress, order = REASONING_SPEED_ORDER) {
   const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
-  return REASONING_SPEED_ORDER[Math.round(clamped * (REASONING_SPEED_ORDER.length - 1))] || 'medium';
+  return order[Math.round(clamped * (order.length - 1))];
+}
+
+function renderReasoningSliderDots(shell, order) {
+  const dots = shell.querySelector('.reasoning-speed-dots');
+  if (dots && dots.childElementCount !== order.length) {
+    dots.replaceChildren(...order.map(() => document.createElement('i')));
+  }
 }
 
 let maxReasoningNoticeTimer = null;
@@ -24146,11 +25285,13 @@ function renderReasoningSpeedControl(modeOverride, { updateBadge = true, progres
     .filter(Boolean);
   const slider = $('#reasoningSpeedSlider');
   const sliderShell = $('#reasoningSpeedSliderShell');
-  const modeIndex = Math.max(0, REASONING_SPEED_ORDER.indexOf(mode));
+  const order = getReasoningSliderOrder();
+  const modeIndex = Math.max(0, order.indexOf(mode));
+  const valueText = mode === 'persistent' ? meta.label : `${meta.label} · ${mode}`;
   const hasProgressOverride = Number.isFinite(Number(progressOverride));
   const progress = hasProgressOverride
     ? Math.max(0, Math.min(1, Number(progressOverride)))
-    : modeIndex / (REASONING_SPEED_ORDER.length - 1);
+    : modeIndex / (order.length - 1);
   if (updateBadge) {
     if ($('#modelPillSpeed')) $('#modelPillSpeed').textContent = meta.label;
     const modelPill = $('#modelPill');
@@ -24165,37 +25306,41 @@ function renderReasoningSpeedControl(modeOverride, { updateBadge = true, progres
   const routeReasoning = $('#modelQuickRouteReasoning');
   if (routeReasoning) {
     routeReasoning.textContent = meta.label;
-    routeReasoning.title = `${meta.label} · ${mode}`;
+    routeReasoning.title = mode === 'persistent' ? `${valueText} · ${getReasoningSpeedBillingNote(mode)}` : valueText;
     routeReasoning.dataset.reasoningMode = mode;
   }
   const quickMenu = $('#modelQuickMenu');
   if (quickMenu) quickMenu.dataset.reasoningMode = mode;
   if (sliderShell) {
+    renderReasoningSliderDots(sliderShell, order);
     sliderShell.dataset.mode = mode;
     sliderShell.style.setProperty('--speed-progress', String(progress));
     sliderShell.classList.toggle('is-saving', modelQuickSaving);
   }
   if (slider) {
-    if (!hasProgressOverride) slider.value = String(modeIndex * 25);
-    slider.setAttribute('aria-valuetext', `${meta.label} · ${mode}`);
+    if (!hasProgressOverride) slider.value = String(Math.round(progress * 100));
+    slider.setAttribute('aria-valuetext', valueText);
     slider.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
     slider.disabled = modelQuickSaving;
   }
   renderReasoningFlower(mode);
-  $$('[data-reasoning-mode]').forEach(option => {
+  $$('#modelReasoningChoices [data-reasoning-mode]').forEach(option => {
     const selected = option.dataset.reasoningMode === mode;
     option.classList.toggle('active', selected);
     option.classList.toggle('is-selected', selected);
     option.setAttribute('aria-checked', String(selected));
   });
-  const noteText = getReasoningSpeedBillingNote(mode);
+  const billingNote = getReasoningSpeedBillingNote(mode);
   noteTargets.forEach(note => {
+    // The popup opens upwards: keep its track stationary. The title and commit toast carry the warning.
+    const noteText = mode === 'persistent' && note.id === 'modelQuickBillingNote' ? '' : billingNote;
     note.textContent = noteText;
     note.classList.toggle('is-empty', !noteText);
   });
 }
 
 async function selectReasoningSpeed(mode, { notify = true, session = state.currentSession } = {}) {
+  if (mode === 'persistent' && !canUsePersistent(getAgentModelSelection(session), session)) throw new Error('Persistent 仅适用于使用 GPT-6.3 Astra 的标准主任务。');
   if (!REASONING_SPEED_UI[mode] || mode === getReasoningSpeedMode(session)) {
     renderReasoningSpeedControl();
     return state.config;
@@ -24239,16 +25384,19 @@ async function selectReasoningSpeed(mode, { notify = true, session = state.curre
 
 function previewReasoningSlider(value) {
   const progress = Math.max(0, Math.min(1, Number(value) / 100));
-  const mode = reasoningModeFromProgress(progress);
+  const mode = reasoningModeFromProgress(progress, getReasoningSliderOrder());
   if (mode === 'max' && modelPickerDraft.reasoningSpeed !== 'max') showMaxReasoningNotice();
   else if (mode !== 'max') clearMaxReasoningNotice();
   modelPickerDraft.reasoningSpeed = mode;
   renderReasoningSpeedControl(mode, { updateBadge: false, progressOverride: progress });
 }
 
-async function commitReasoningSlider(value) {
+function commitReasoningSlider(value) {
+  return commitQuickReasoning(reasoningModeFromProgress(Number(value) / 100, getReasoningSliderOrder()));
+}
+
+async function commitQuickReasoning(mode) {
   if (modelQuickSaving) return;
-  const mode = reasoningModeFromProgress(Math.max(0, Math.min(1, Number(value) / 100)));
   modelPickerDraft.reasoningSpeed = mode;
   const currentMode = getReasoningSpeedMode();
   if (mode === currentMode) {
@@ -24757,8 +25905,9 @@ function setTaskCapsulePanelOpen(open) {
   const panel = $('#taskCapsulePanel');
   const button = $('#taskCapsuleBtn');
   if (!panel || !button) return;
-  const desired = Boolean(open) && (currentMainPage === 'chat' || isScheduledTaskView()) && !!state.currentSession
-    && (!browserFocusMode || fullChatSelected);
+  const dockExpanded = window.YanPanelMessageDock?.opened;
+  const desired = Boolean(open) && (currentMainPage === 'chat' || isScheduledTaskView() || dockExpanded) && !!state.currentSession
+    && (!browserFocusMode || fullChatSelected || dockExpanded);
   taskCapsulePanelOpen = desired;
   if (!desired) {
     closeTaskCapsuleOpenMenu();
@@ -24896,6 +26045,7 @@ function setupTaskCapsulePanel() {
 
 // Update the task bar (title + folder + buttons)
 function updateTaskBar() {
+  window.YanNestedTaskNav.sync();
   window.YanAgentPresets?.sync();
   if (visibleRightSidebarTabs().some(tab => tab.type === 'files')) renderRightSidebarTabs();
   syncAgentChatTabLabel();
@@ -24916,50 +26066,15 @@ function updateTaskBar() {
     return;
   }
   bar.classList.remove('hidden');
-  $('#taskBarTitle').textContent = displaySessionTitle(state.currentSession.title);
   const ws = String(state.currentSession.workspace || '').trim();
   syncTaskCapsuleWorkspace();
-  const folderName = $('#taskBarFolderName');
-  const folderButton = $('#taskBarFolder');
-  const openBtn = $('#taskBarOpenFolder');
   const vsCodeBtn = $('#taskBarVsCode');
   setTaskToolsPillTool(getCurrentTaskTool());
-  // The folder button holds a one-shot workspace decision: while the task is
-  // still an empty blank chat it may be re-opened, once it has content the
-  // workspace is locked for that conversation.
-  const workspaceLocked = !isBlankNewChat(state.currentSession);
-  bar.classList.toggle('task-bar-locked', workspaceLocked);
   if (ws) {
-    folderName.textContent = workspaceGroupLabel(ws);
-    folderButton?.classList.remove('task-bar-folder-empty');
-    if (openBtn) openBtn.disabled = false;
     if (vsCodeBtn && !vsCodeBtn.classList.contains('is-launching')) vsCodeBtn.disabled = !vsCodeStatus.available;
     api.yanagentEnsure?.(ws);
   } else {
-    // A locked blank task reads "blank" instead of inviting a choice it can no
-    // longer make.
-    folderName.textContent = workspaceLocked ? 'blank' : '选择工作区';
-    // A locked blank task drops the accent highlight: it no longer invites a
-    // choice, so it renders as a quiet pill that reads "blank".
-    folderButton?.classList.toggle('task-bar-folder-empty', !workspaceLocked);
-    if (openBtn) openBtn.disabled = true;
     if (vsCodeBtn) vsCodeBtn.disabled = true;
-  }
-  if (folderButton) {
-    // A locked task keeps the control interactive: it opens the workspace in
-    // Explorer instead of offering the one-shot workspace choice again. It is
-    // only inert when a locked task has no workspace to reveal.
-    folderButton.disabled = workspaceLocked && !ws;
-    folderButton.title = workspaceLocked
-      ? (ws ? '在文件资源管理器中打开工作区' : '当前任务未选择工作区')
-      : '选择工作区文件夹';
-    if (workspaceLocked) {
-      folderButton.removeAttribute('aria-haspopup');
-      folderButton.setAttribute('aria-expanded', 'false');
-    } else {
-      folderButton.setAttribute('aria-haspopup', 'dialog');
-    }
-    if (workspaceLocked) closeWorkspaceChoiceMenu();
   }
   syncTaskActionLabels();
   syncInterjectionUi();
@@ -24974,7 +26089,7 @@ function setWorkspaceChoiceMenuOpen(open) {
   const menu = $('#workspaceChoiceMenu');
   if (!menu) return;
   menu.classList.toggle('hidden', !open);
-  $('#taskBarFolder')?.setAttribute('aria-expanded', String(open));
+  $('#composerWorkspaceButton')?.setAttribute('aria-expanded', String(open));
   if (open) window.YanAgentShell?.openWorkspaceChoices();
 }
 
@@ -24993,7 +26108,7 @@ async function applySessionWorkspace(workspace) {
   // already lives on the target side, instead of leaving two "new chat" rows
   // behind for the same home.
   const reusable = state.sessions.find(session => (
-    session.id !== targetSession.id
+    session.id !== targetSession.id && !session.nested?.parentId && !session.nestedWorkspace
     && isBlankNewChat(session)
     && String(session.workspace || '').trim() === normalized
   ));
@@ -25208,7 +26323,7 @@ function renderMarkdownTables(t) {
 
 const AGENT_URL_PATTERN = /(?:https?:\/\/|file:\/\/|www\.)[^\s<>"'`]+/gi;
 const AGENT_MARKDOWN_LINK_PATTERN = /(?<!!)\[([^\]\r\n]+)\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s()<>]|\([^()\r\n]*\))+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g;
-const AGENT_MARKDOWN_IMAGE_PATTERN = /!\[([^\]\r\n]*)\]\(\s*([^\s<>"')]+)\s*\)/gi;
+const AGENT_MARKDOWN_IMAGE_PATTERN = /!\[([^\]\r\n]*)\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s()<>]|\([^()\r\n]*\))+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g;
 
 function normalizeAgentUrl(value) {
   let url = String(value || '').trim();
@@ -25266,12 +26381,23 @@ function buildAgentUrlLink(label, url) {
   return `<a class="agent-output-link" href="${escapeAttr(target)}" data-yan-browser-link="${escapeAttr(target)}" rel="noreferrer">${escapeHtml(label)}</a>`;
 }
 
+function isGeneratedImagePath(filePath) {
+  const pathKey = path => {
+    const normalized = String(path || '').replace(/\\/g, '/').replace(/\/$/, '');
+    return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+  };
+  const root = pathKey(state.config?.generatedImageDirectory);
+  const file = pathKey(filePath);
+  return Boolean(root) && file.startsWith(root + '/')
+    && /^[a-f0-9]{32}(?:\/[^/]+)?\.(?:png|jpe?g|webp|gif)$/i.test(file.slice(root.length + 1));
+}
+
 function normalizeAgentImageUrl(value) {
   const url = String(value || '').trim();
   if (/^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,/i.test(url)) {
     return url.length <= 2_000_000 ? url : '';
   }
-  const workspace = String(state.currentSession?.workspace || state.config?.workspace || '').replace(/[\\/]+$/, '');
+  const workspace = String(state.currentSession?.workspace ?? state.config?.workspace ?? '').replace(/[\\/]+$/, '');
   const normalizeWorkspacePath = (value) => {
     const source = String(value || '').replace(/\\/g, '/');
     const drive = source.match(/^[A-Za-z]:/i)?.[0] || '';
@@ -25286,27 +26412,28 @@ function normalizeAgentImageUrl(value) {
     return `${prefix}${stack.join('/')}`.replace(/\/$/, '');
   };
   const workspacePath = normalizeWorkspacePath(workspace);
-  const workspaceImageUrl = (filePath) => {
+  const localImageUrl = (filePath) => {
     const normalized = normalizeWorkspacePath(filePath);
-    const key = normalized.toLowerCase();
-    const root = workspacePath.toLowerCase();
-    if (!root || !(key === root || key.startsWith(`${root}/`))) return '';
+    const pathKey = value => /^[A-Za-z]:\//.test(value) ? value.toLowerCase() : value;
+    const key = pathKey(normalized);
+    const root = pathKey(workspacePath);
+    if (!isGeneratedImagePath(normalized) && (!root || !key.startsWith(root + '/'))) return '';
     if (!/\.(?:png|jpe?g|webp|gif|svg)$/i.test(normalized)) return '';
-    return `file:///${encodeURI(normalized)}`;
+    return normalizeAgentUrl(normalized);
   };
   if (/^file:\/\//i.test(url)) {
     try {
       const parsed = new URL(url);
+      if (parsed.hostname) return '';
       const imagePath = decodeURIComponent(parsed.pathname).replace(/^\/([A-Za-z]):/, '$1:');
-      return workspaceImageUrl(imagePath);
+      return localImageUrl(imagePath);
     } catch {
       return '';
     }
   }
   if (!/^(?:https?:\/\/|data:image\/)/i.test(url)) {
-    const isAbsoluteWindowsPath = /^[A-Za-z]:[\\/]/.test(url);
-    const candidate = isAbsoluteWindowsPath ? url : `${workspace}/${url.replace(/^[./\\]+/, '')}`;
-    return workspaceImageUrl(candidate);
+    if (/^(?:[A-Za-z]:[\\/]|\/)/.test(url)) return localImageUrl(url);
+    return workspace ? localImageUrl(workspace + '/' + url) : '';
   }
   if (!/^https:\/\//i.test(url)) return '';
   try {
@@ -25336,8 +26463,8 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
   if (String(text).length > 200000) return `<pre>${escapeHtml(String(text))}</pre>`;
   // 先抽出代码块，避免其内部内容被后续规则误处理
   const codeBlocks = [];
-  let t = String(text).replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    codeBlocks.push(code.replace(/\n$/, ''));
+  let t = String(text).replace(/```([^\s`]*)(?:[^\r\n]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    codeBlocks.push({ language: lang, code: code.replace(/\r?\n$/, '') });
     return `\u0000CODE${codeBlocks.length - 1}\u0000`;
   });
   const inlineCodes = [];
@@ -25359,12 +26486,17 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
   const saveAgentImage = (alt, url) => {
     const target = normalizeAgentImageUrl(url);
     if (!target) return null;
+    // The tool result already shows the generated image. Use its named
+    // reference in the reply as a text link, including in older conversations.
+    if (alt.trim() && target.startsWith('file:') && isGeneratedImagePath(localImagePathFromUrl(target))) {
+      return saveAgentLink(alt, target);
+    }
     agentImages.push({ alt: String(alt || 'Agent 图片').slice(0, 160), url: target });
     return `\u0000AGENTIMAGE${agentImages.length - 1}\u0000`;
   };
-  // Preserve standard Markdown images before link auto-detection. External
-  // images must be HTTPS; local images are restricted to the active workspace.
-  t = t.replace(AGENT_MARKDOWN_IMAGE_PATTERN, (match, alt, url) => saveAgentImage(alt, url) || match);
+  // Preserve standard Markdown images before link auto-detection.
+  // Local embeds are limited to workspace images and Yan-generated assets.
+  t = t.replace(AGENT_MARKDOWN_IMAGE_PATTERN, (match, alt, angledUrl, url) => saveAgentImage(alt, angledUrl || url) || match);
   // Preserve explicit Markdown links before auto-linking bare URLs.
   t = t.replace(AGENT_MARKDOWN_LINK_PATTERN, (match, label, angledUrl, url) => saveAgentLink(label, angledUrl || url) || match);
   t = t.replace(AGENT_URL_PATTERN, match => {
@@ -25445,7 +26577,8 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
   t = t.replace(/\u0000LIST(\d+)\u0000/g, (_, i) => listBlocks[Number(i)]);
   // 还原代码块（内容做转义）
   t = t.replace(/\u0000CODE(\d+)\u0000/g, (_, i) =>
-    `<div class="md-code-block"><span class="md-code-kind">纯文本</span><button type="button" class="md-code-copy" data-state="idle" aria-label="复制整段代码" aria-live="polite" title="复制整段代码">${ICONS.copy}</button><pre><code>${escapeHtml(codeBlocks[Number(i)])}</code></pre></div>`);
+    window.YanMessageCode?.render(codeBlocks[Number(i)].code, codeBlocks[Number(i)].language, ICONS.copy) ||
+    `<div class="md-code-block"><span class="md-code-kind">纯文本</span><button type="button" class="md-code-copy" data-state="idle" aria-label="复制整段代码" aria-live="polite" title="复制整段代码">${ICONS.copy}</button><pre><code>${escapeHtml(codeBlocks[Number(i)].code)}</code></pre></div>`);
   t = t.replace(/\u0000AGENTLINK(\d+)\u0000/g, (_, i) => {
     const link = agentLinks[Number(i)];
     return link ? buildAgentUrlLink(link.label, link.url) : '';
@@ -25591,7 +26724,7 @@ function bindUI() {
   // messages page by page; loadEarlierMessages() early-returns when the
   // session is fully loaded, so this stays cheap for normal tasks.
   chatScroll?.addEventListener('scroll', () => {
-    if (chatScrollRestoring) return;
+    if (chatScrollRestoring || !chatScroll.clientHeight) return;
     if ($('#pageChat')?.classList.contains('hidden')) return;
     if (!stopSessionEntryFollow && chatScroll.scrollTop <= 160) void loadEarlierMessages();
   }, { passive: true });
@@ -25604,7 +26737,7 @@ function bindUI() {
       // Reaching the bottom again resumes the live edge no matter how the user
       // got there (scrollbar drag, wheel, keyboard), so the resume button that
       // was parked by an earlier wheel-up must go away on its own.
-      if (sessionId && chatAutoFollowBySession.get(sessionId) === false && isChatNearBottom(80)) {
+      if (sessionId && chatScroll.clientHeight && chatAutoFollowBySession.get(sessionId) === false && isChatNearBottom(80)) {
         chatAutoFollowBySession.delete(sessionId);
       }
       syncChatAutoFollowUi();
@@ -25612,14 +26745,11 @@ function bindUI() {
   }, { passive: true });
   $('#chatScrollResumeBtn')?.addEventListener('click', resumeChatAutoFollow);
 
-  // Task bar: folder button → workspace choice menu while the task is still
-  // fresh; once the task is locked it opens the workspace in Explorer instead.
-  $('#taskBarFolder').addEventListener('click', () => {
-    if ($('#taskBar')?.classList.contains('task-bar-locked')) {
-      const ws = String(state.currentSession?.workspace || '').trim();
-      if (ws) void api.revealFile(ws);
-      return;
-    }
+  $('#taskBarOpenFolder').addEventListener('click', () => {
+    const ws = String(state.currentSession?.workspace || '').trim();
+    if (ws) void api.revealFile(ws);
+  });
+  $('#composerWorkspaceButton').addEventListener('click', () => {
     const menu = $('#workspaceChoiceMenu');
     if (!menu) return;
     setWorkspaceChoiceMenuOpen(menu.classList.contains('hidden'));
@@ -25640,7 +26770,7 @@ function bindUI() {
   });
 
   document.addEventListener('click', event => {
-    if (!event.target.closest('#taskBarFolderWrap, #workspaceChoiceMenu')) closeWorkspaceChoiceMenu();
+    if (!event.target.closest('#composerWorkspacePicker, #workspaceChoiceMenu')) closeWorkspaceChoiceMenu();
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') closeWorkspaceChoiceMenu();
@@ -25663,6 +26793,17 @@ function bindUI() {
     const option = event.target.closest('[data-model-picker-model]');
     if (!option) return;
     void selectModelFromMenu(option);
+  });
+  $('#reasoningSpeedSlider')?.addEventListener('keydown', async event => {
+    const delta = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const slider = event.currentTarget;
+    const order = getReasoningSliderOrder();
+    const next = order[order.indexOf(getReasoningSpeedMode()) + delta];
+    if (!next) return;
+    await commitQuickReasoning(next);
+    if (document.activeElement === document.body) slider.focus({ preventScroll: true });
   });
   $('#reasoningSpeedSlider')?.addEventListener('input', event => {
     previewReasoningSlider(event.currentTarget.value);
@@ -25795,8 +26936,8 @@ function bindUI() {
     });
   });
   document.addEventListener('click', event => {
-    if (!event.target.closest('#accessModeWrap')) setAccessModeMenuOpen(false);
-    if (!event.target.closest('#modelPickerWrap, #nestedSubagentModelMenuHost, #nestedSubagentModelPill')) {
+    if (!event.target.closest('#accessModeWrap, #panelMessageControls, #panelMessageControlsBtn')) setAccessModeMenuOpen(false);
+    if (!event.target.closest('#modelPickerWrap, #nestedSubagentModelMenuHost, #nestedSubagentModelPill, #panelMessageControls, #panelMessageControlsBtn')) {
       closeModelPicker();
       closeReasoningPicker();
     }
@@ -25901,7 +27042,7 @@ function bindUI() {
   async function openFolderFromTitlebar() {
     const picked = api.pickWorkspace ? await api.pickWorkspace() : await api.chooseWorkspace();
     if (!picked) return;
-    if (!state.currentSession || $('#taskBar')?.classList.contains('task-bar-locked')) {
+    if (!isBlankNewChat(state.currentSession)) {
       await newSession({ workspace: picked });
       return;
     }
@@ -25915,12 +27056,12 @@ function bindUI() {
   // about page uses, so the dialog can never drift from the About page.
   function syncTitlebarAboutContent() {
     const content = window.YanAboutContent || {};
-    const label = String(content.versionLabel || '').trim() || 'Yan Agent v1.8.0 Beta3-RC1';
+    const label = String(content.versionLabel || '').trim() || 'Yan Agent v2.0.0 Beta2-RC3';
     const version = label.replace(/^Yan Agent\s*v?/i, '').trim();
     const versionEl = $('#titlebarAboutVersion');
     if (versionEl) versionEl.textContent = `版本 ${version}`;
     const dateEl = $('#titlebarAboutDate');
-    const date = String(content.releaseDateLabel || '').trim() || '2026年10月28日';
+    const date = String(content.releaseDateLabel || '').trim() || '2026年12月12日';
     if (dateEl) dateEl.textContent = `发布于 ${date}`;
   }
 
@@ -25947,8 +27088,8 @@ function bindUI() {
     let current = null;
     for (const raw of String(markdown || '').split(/\r?\n/)) {
       const line = raw.trim();
-      if (!line || /^#\s/.test(line)) continue;
-      const heading = line.match(/^\d+[.、]\s*(.+)$/);
+      if (!line || /^#\s/.test(line) || /^---+$/.test(line)) continue;
+      const heading = line.match(/^##\s+(.+)$/) || line.match(/^\d+[.、]\s*(.+)$/);
       if (heading) {
         current = { title: heading[1].trim(), items: [] };
         sections.push(current);
@@ -25958,7 +27099,7 @@ function bindUI() {
         current = { title: '', items: [] };
         sections.push(current);
       }
-      current.items.push(line.replace(/^[-*]\s+/, '').trim());
+      current.items.push(line.replace(/^[-*]\s+/, '').replace(/\*\*(.*?)\*\*/g, '$1').trim());
     }
     return sections.map(section => `
       <section class="whats-new-section">
@@ -26128,6 +27269,9 @@ function bindUI() {
       }
     });
   }
+  // Menu listeners above are attached late in init; tests must not click the
+  // title-bar triggers before they exist.
+  window.__YAN_TITLEBAR_READY__ = true;
   document.addEventListener('pointerdown', event => {
     if (!event.target.closest('.titlebar-menu, .titlebar-menubar')) closeTitlebarMenu();
   }, { passive: true });
@@ -26291,60 +27435,33 @@ function getBrowserCompactUrl(url) {
   return value;
 }
 
+// A preview URL carries a random capability segment. Drop that segment for
+// display so the bar shows the real page address without the secret.
+function playbackDisplayUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const parts = parsed.pathname.split('/');
+    if (/^[A-Za-z0-9_-]{16,128}$/.test(parts[1] || '')) {
+      parts.splice(1, 1);
+      parsed.pathname = parts.join('/');
+      return parsed.href;
+    }
+  } catch {}
+  return url;
+}
+
 function syncBrowserAddressInput(controller) {
   if (!controller?.urlInput) return;
   const fullUrl = getBrowserDisplayUrl(controller.currentUrl);
-  controller.urlInput.value = controller.addressEditing || state.config?.browser?.showFullUrl ? fullUrl : getBrowserCompactUrl(fullUrl);
+  if (controller.playback) {
+    // A local preview shows the page's own name; the token-free URL stays in the title.
+    let name = fullUrl;
+    try { name = decodeURIComponent(new URL(fullUrl).pathname.split('/').filter(Boolean).at(-1) || fullUrl) || fullUrl; } catch {}
+    controller.urlInput.value = name;
+    controller.urlInput.title = fullUrl;
+    return;
+  }  controller.urlInput.value = controller.addressEditing || state.config?.browser?.showFullUrl ? fullUrl : getBrowserCompactUrl(fullUrl);
   controller.urlInput.title = fullUrl;
-}
-
-async function renderBrowserStartRecent(controller) {
-  const list = controller.root.querySelector('.side-start-recent');
-  if (!list || controller.recentLoading) return;
-  controller.recentLoading = true;
-  try {
-    const history = await api.browserHistory();
-    if (!list.isConnected) return;
-    const entries = (Array.isArray(history) ? history : []).filter(item => {
-        try {
-          const url = new URL(item.url);
-          return (['http:', 'https:'].includes(url.protocol) || (url.protocol === 'file:' && /\.html?$/i.test(url.pathname))) && Number.isFinite(Number(item.time));
-        } catch { return false; }
-      })
-      .sort((a, b) => b.time - a.time).slice(0, 10);
-    list.replaceChildren();
-    list.closest('.side-start-recent-section').hidden = !entries.length;
-    for (const item of entries) {
-      const button = document.createElement('button'); button.type = 'button'; button.title = item.url;
-      const icon = document.createElement('span'); icon.className = 'side-start-recent-icon'; icon.setAttribute('aria-hidden', 'true');
-      const image = document.createElement('img'); image.alt = ''; image.referrerPolicy = 'no-referrer'; image.loading = 'lazy';
-      const localPage = /^file:/i.test(item.url);
-      const fallback = new URL(localPage ? './favicon.ico' : '/favicon.ico', item.url).href;
-      const favicon = /^https?:\/\/|^data:image\//i.test(item.favicon || '') || (localPage && /^file:/i.test(item.favicon || '')) ? item.favicon : fallback;
-      image.addEventListener('error', () => {
-        if (image.src !== fallback) image.src = fallback;
-        else icon.innerHTML = RIGHT_SIDEBAR_TOOLS.browser.icon;
-      });
-      image.src = favicon;
-      icon.append(image);
-      const copy = document.createElement('span'); copy.className = 'side-start-recent-copy';
-      const title = document.createElement('strong'); title.textContent = item.title || item.url;
-      const url = document.createElement('small'); url.textContent = item.url;
-      copy.append(title, url);
-      const time = document.createElement('time'); const date = new Date(Number(item.time));
-      time.dateTime = date.toISOString(); time.title = date.toLocaleString('zh-CN');
-      time.textContent = date.toLocaleDateString() === new Date().toLocaleDateString()
-        ? '今天 ' + date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-        : date.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-      button.append(icon, copy, time);
-      button.addEventListener('click', () => controller.navigate(item.url, { waitForLoad: true }).catch(reportBrowserLoadFailure));
-      list.append(button);
-    }
-
-  } catch {
-    list.replaceChildren();
-    list.closest('.side-start-recent-section').hidden = true;
-  } finally { controller.recentLoading = false; }
 }
 
 // A freshly created <webview> keeps reporting about:blank after the target
@@ -26375,16 +27492,23 @@ function syncBrowserLoadingState(controller) {
 
 function setBrowserPageState(controller, url) {
   if (!controller) return;
-  const displayUrl = resolveBrowserDocumentUrl(controller, url);
+  let displayUrl = resolveBrowserDocumentUrl(controller, url);
+  if (controller.playback) displayUrl = playbackDisplayUrl(displayUrl);
   controller.currentUrl = displayUrl;
   if (!controller.addressEditing) {
     controller.addressDraft = displayUrl;
     syncBrowserAddressInput(controller);
   }
   const empty = !displayUrl;
+  const emptyStateHadFocus = !empty && controller.emptyState?.contains(document.activeElement);
+  if (emptyStateHadFocus) document.activeElement.blur();
+  controller.root.classList.toggle('browser-start-page', empty);
+  if (empty) updateBrowserHorizontalThumb(controller, { scrollWidth: 1, clientWidth: 1 });
+  controller.emptyState?.toggleAttribute('inert', !empty);
+  if (emptyStateHadFocus && controller.root.classList.contains('active')) controller.urlInput?.focus({ preventScroll: true });
+  syncBrowserFocusComposerAvailability();
   controller.emptyState?.classList.toggle('active', empty);
   controller.emptyState?.setAttribute('aria-hidden', String(!empty));
-  if (empty) void renderBrowserStartRecent(controller);
   syncBrowserLoadingState(controller);
   syncRightDock();
 }
@@ -26411,6 +27535,7 @@ function setBrowserErrorState(controller, error) {
     description: String(error.description || ''),
     url: String(error.url || '')
   };
+  updateBrowserHorizontalThumb(controller, { scrollWidth: 1, clientWidth: 1 });
   const title = el.querySelector('[data-browser-role="error-title"]');
   const hint = el.querySelector('[data-browser-role="error-hint"]');
   const detail = el.querySelector('[data-browser-role="error-detail"]');
@@ -26502,44 +27627,38 @@ function waitForBrowserDomReady(controller, timeoutMs = 5000) {
 
 function updateBrowserHorizontalThumb(controller, metrics = controller?.scrollMetrics) {
   if (!controller?.xScrollbar || !controller.xScrollTrack || !controller.xScrollThumb || !metrics) return;
-  const trackWidth = controller.xScrollTrack.clientWidth;
-  if (trackWidth < 1) return;
-
   const scrollWidth = Math.max(1, Number(metrics.scrollWidth) || 1);
   const clientWidth = Math.max(1, Number(metrics.clientWidth) || 1);
-  const maxScroll = Math.max(0, scrollWidth - clientWidth);
+  const maxScroll = controller.currentUrl && !controller.errorInfo ? Math.max(0, scrollWidth - clientWidth) : 0;
   const scrollLeft = Math.max(0, Math.min(maxScroll, Number(metrics.scrollLeft) || 0));
   const scrollable = maxScroll > 1;
+  const changed = controller.xScrollbar.dataset.scrollable !== String(scrollable);
+  controller.xScrollbar.dataset.scrollable = String(scrollable);
+  const trackWidth = scrollable ? controller.xScrollTrack.clientWidth : 0;
   const thumbWidth = scrollable
-    ? Math.max(38, Math.min(trackWidth, trackWidth * (clientWidth / scrollWidth)))
+    ? Math.min(trackWidth, Math.max(38, trackWidth * (clientWidth / scrollWidth)))
     : trackWidth;
   const travel = Math.max(0, trackWidth - thumbWidth);
   const thumbLeft = maxScroll > 0 ? travel * (scrollLeft / maxScroll) : 0;
 
   controller.scrollMetrics = { scrollLeft, scrollWidth, clientWidth, maxScroll, thumbWidth, travel };
-  controller.xScrollbar.dataset.scrollable = String(scrollable);
   controller.xScrollbar.dataset.scrollLeft = String(Math.round(scrollLeft));
   controller.xScrollbar.setAttribute('aria-valuemax', String(Math.round(maxScroll)));
   controller.xScrollbar.setAttribute('aria-valuenow', String(Math.round(scrollLeft)));
   controller.xScrollThumb.style.width = `${thumbWidth}px`;
   controller.xScrollThumb.style.transform = `translate3d(${thumbLeft}px, 0, 0)`;
+  if (changed) syncBrowserViewport(controller.id);
 }
 
 async function syncBrowserHorizontalScroll(controller) {
-  if (!controller?.domReady || controller.scrollSyncPending || !controller.root?.classList.contains('active')) return;
+  if (!controller?.domReady || !controller.currentUrl || controller.errorInfo || controller.scrollSyncPending || !controller.root?.classList.contains('active')) return;
   controller.scrollSyncPending = true;
   try {
     const metrics = await controller.webview.executeJavaScript(`(() => {
       const root = document.scrollingElement || document.documentElement || document.body;
-      const body = document.body;
-      const scrollWidth = Math.max(
-        root?.scrollWidth || 0,
-        document.documentElement?.scrollWidth || 0,
-        body?.scrollWidth || 0
-      );
       return {
         scrollLeft: root?.scrollLeft || window.scrollX || 0,
-        scrollWidth,
+        scrollWidth: root?.scrollWidth || 0,
         clientWidth: root?.clientWidth || window.innerWidth || 1
       };
     })()`, true);
@@ -26605,7 +27724,7 @@ function syncBrowserFocusPromptStatus() {
 }
 
 function isFloatingComposerActive() {
-  return browserFocusMode || $('#app')?.classList.contains('panel-composer-mode');
+  return false;
 }
 
 function observeFloatingComposer() {
@@ -26660,7 +27779,13 @@ function syncBrowserFocusComposerAvailability() {
   const app = $('#app');
   if (!app) return;
   const activeTab = getActiveRightSidebarTab();
-  app.classList.toggle('browser-focus-suppress-composer', currentMainPage !== 'code-review' && activeTab?.type === 'interjection');
+  const review = currentMainPage === 'code-review' && app.classList.contains('panel-composer-mode');
+  const replacing = browserFocusMode || review;
+  app.classList.toggle('panel-message-dock-mode', replacing);
+  const blank = activeTab?.type === 'browser' && !getBrowserTabController(activeTab.id)?.currentUrl;
+  window.YanPanelMessageDock?.sync(replacing && (review || (!fullChatSelected && !!activeTab && !blank)),
+    review ? $('#codeReviewDetailPanel') : $('#rightSidebar .rs-content'));
+  app.classList.toggle('browser-focus-suppress-composer', replacing);
   app.classList.toggle('browser-focus-hide-recent', getSessionMessageCount(state.currentSession) === 0);
 }
 
@@ -26743,10 +27868,68 @@ document.addEventListener('pointerdown', event => {
   setBrowserFocusComposerMode('standby');
 }, true);
 
+function resetBrowserHistoryPanel(controller) {
+  const menu = controller.settingsMenu;
+  if (!menu) return;
+  menu.classList.remove('show-history');
+  menu.querySelector('.browser-menu-main').hidden = false;
+  menu.querySelector('.browser-history-view').hidden = true;
+  menu.setAttribute('role', 'menu');
+  menu.removeAttribute('aria-label');
+}
+
+async function showBrowserHistoryPanel(controller) {
+  const menu = controller.settingsMenu;
+  const list = menu.querySelector('.browser-history-list');
+  menu.classList.add('show-history');
+  menu.querySelector('.browser-menu-main').hidden = true;
+  menu.querySelector('.browser-history-view').hidden = false;
+  menu.setAttribute('role', 'dialog');
+  menu.setAttribute('aria-label', '历史记录');
+  list.textContent = '正在加载…';
+  try {
+    const history = await api.browserHistory();
+    if (!menu.isConnected || !menu.classList.contains('show-history')) return;
+    const entries = (Array.isArray(history) ? history : []).filter(item => /^(https?|file):/i.test(item.url || '') && Number.isFinite(Number(item.time)))
+      .sort((a, b) => Number(b.time) - Number(a.time));
+    list.replaceChildren();
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+    let previousDay = '';
+    for (const entry of entries) {
+      const date = new Date(Number(entry.time));
+      const day = date.toLocaleDateString('zh-CN');
+      if (day !== previousDay) {
+        const heading = document.createElement('h3');
+        const start = new Date(date); start.setHours(0, 0, 0, 0);
+        const prefix = start.getTime() === today.getTime() ? '今天 · ' : start.getTime() === yesterday.getTime() ? '昨天 · ' : '';
+        heading.textContent = prefix + date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+        list.append(heading); previousDay = day;
+      }
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'browser-history-entry'; button.title = entry.url;
+      const icon = document.createElement('span'); icon.className = 'browser-history-favicon'; icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = RIGHT_SIDEBAR_TOOLS.browser.icon;
+      if (/^(https?:|data:image\/)/i.test(entry.favicon || '')) {
+        const image = document.createElement('img'); image.src = entry.favicon; image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => { icon.innerHTML = RIGHT_SIDEBAR_TOOLS.browser.icon; }, { once: true }); icon.replaceChildren(image);
+      }
+      const title = document.createElement('span'); title.className = 'browser-history-title'; title.textContent = entry.title || entry.url;
+      const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      button.append(icon, title, time);
+      button.addEventListener('click', () => { closeAllBrowserSettingsMenus(); openBrowserUrlInNewTab(entry.url); });
+      list.append(button);
+    }
+    if (!entries.length) list.textContent = '暂无浏览记录';
+  } catch {
+    if (menu.classList.contains('show-history')) list.textContent = '历史记录加载失败，请稍后重试';
+  }
+}
+
 function closeAllBrowserSettingsMenus(exceptTabId = '') {
   for (const controller of browserTabControllers.values()) {
     if (controller.id === exceptTabId) continue;
     controller.settingsMenu?.classList.add('hidden');
+    resetBrowserHistoryPanel(controller);
     controller.settingsButton?.setAttribute('aria-expanded', 'false');
   }
 }
@@ -26793,7 +27976,7 @@ function browserScopeKey(workspace, sessionId = '') {
 }
 
 function browserControllerMatchesScope(controller, { workspace = '', sessionId = '' } = {}) {
-  if (!controller || !sessionId || controller.agentSessionId !== String(sessionId)) return false;
+  if (!controller || controller.playback || !sessionId || controller.agentSessionId !== String(sessionId)) return false;
   const scope = browserScopeKey(workspace, sessionId);
   return !!scope && controller.agentScopeKey === scope;
 }
@@ -26814,6 +27997,7 @@ function currentBrowserScope() {
 function browserControllerVisibleInCurrentSession(controller) {
   if (currentMainPage !== 'chat') return false;
   if (!controller) return false;
+  if (controller.panelOwnerSessionId) return controller.panelOwnerSessionId === currentRightSidebarTaskId();
   if (controller.agentSessionId && controller.agentSessionId !== currentRightSidebarTaskId()) return false;
   return browserControllerMatchesScope(controller, currentBrowserScope());
 }
@@ -26918,7 +28102,7 @@ function updateBrowserAgentCursor(controller, detail = {}) {
 }
 
 function setBrowserAgentControl(controller, active, { runId = '', userReleased = false, skipAgentRelease = false } = {}) {
-  if (!controller) return false;
+  if (!controller || controller.playback) return false;
   if (active && controller.agentReleasePromise) return false;
   if (!active && runId && controller.agentRunId !== String(runId)) return false;
   if (active && controller.agentControlActive && controller.agentRunId !== String(runId || controller.agentRunId || '')) return false;
@@ -26929,11 +28113,8 @@ function setBrowserAgentControl(controller, active, { runId = '', userReleased =
   controller.agentControlReleased = !active && !!userReleased;
   controller.panel?.classList.toggle('agent-controlled', !!active);
   controller.root?.classList.toggle('agent-controlled', !!active);
+  syncBrowserTabIcon(controller.id);
   controller.agentTakeover?.setAttribute('aria-hidden', String(!active));
-  if (controller.agentInputShield) controller.agentInputShield.tabIndex = active ? 0 : -1;
-  if (active && state.config?.browser?.agentExposure !== 'manual' && browserControllerVisibleInCurrentSession(controller)) {
-    controller.agentInputShield?.focus({ preventScroll: true });
-  }
   if (!active) {
     // Responsive acceptance belongs to Agent control, not the user's tab.
     // All exits (Esc, completion, abort and control handoff) share this path.
@@ -26949,16 +28130,16 @@ function setBrowserAgentControl(controller, active, { runId = '', userReleased =
     controller.agentCursor?.classList.remove('visible', 'is-pressing');
     controller.status?.classList.add('hidden');
   }
-  controller.urlInput.disabled = !!active;
+  controller.urlInput.disabled = false;
   controller.root?.querySelectorAll('[data-browser-action]').forEach(button => {
-    if (button.dataset.browserAction !== 'reload') button.disabled = !!active;
+    button.disabled = false;
   });
   controller.root?.querySelectorAll('[data-browser-zoom], [data-browser-clear]').forEach(button => {
-    button.disabled = !!active;
+    button.disabled = button.hasAttribute('data-browser-zoom') && !!controller.responsiveViewport;
   });
   if (controller.xScrollbar) {
-    controller.xScrollbar.tabIndex = active ? -1 : 0;
-    controller.xScrollbar.setAttribute('aria-disabled', String(!!active));
+    controller.xScrollbar.tabIndex = 0;
+    controller.xScrollbar.setAttribute('aria-disabled', 'false');
   }
   if (active && ownerRunId) {
     blockedAgentBrowserRuns.delete(ownerRunId);
@@ -27077,6 +28258,7 @@ document.addEventListener('keydown', event => {
   if (!controller?.agentControlActive) return;
   event.preventDefault();
   event.stopImmediatePropagation();
+  if (document.activeElement === controller.urlInput) controller.urlInput.blur();
   releaseBrowserAgentControl(controller.agentRunId, { userReleased: true });
   toast('已退出 Agent 网页操控');
 }, true);
@@ -27092,6 +28274,7 @@ function setBrowserResponsiveViewport(controller, options = {}) {
     viewport = { width, height };
   }
   controller.responsiveViewport = viewport;
+  window.YanBrowserPhoneShell?.sync(controller, options.purpose);
   if (!viewport) {
     // Clear fitted-preview geometry even for a hidden/background tab, where
     // syncBrowserViewport cannot measure the panel until it becomes visible.
@@ -27101,19 +28284,19 @@ function setBrowserResponsiveViewport(controller, options = {}) {
     }
   }
   controller.panel.classList.toggle('responsive-viewport', !!viewport);
-  controller.root.querySelectorAll('[data-browser-zoom]').forEach(button => { button.disabled = !!viewport || controller.agentControlActive; });
+  controller.root.querySelectorAll('[data-browser-zoom]').forEach(button => { button.disabled = !!viewport; });
   syncBrowserViewport(controller.id);
   return viewport;
 }
 
-function syncBrowserViewport(tabId = activeRightSidebarTab) {
+function syncBrowserViewport(tabId = activeRightSidebarTab, { immediate = false } = {}) {
   const controller = getBrowserTabController(tabId);
   if (!controller) return;
   cancelAnimationFrame(controller.resizeFrame);
-  controller.resizeFrame = requestAnimationFrame(() => {
+  const layout = () => {
     controller.resizeFrame = 0;
     const { root, panel, toolbar, webview, xScrollbar } = controller;
-    if ((!root?.classList.contains('active') && !controller.responsiveViewport) || !panel || !toolbar || !webview) return;
+    if ((!root?.classList.contains('active') && !root?.classList.contains('browser-background-render') && !controller.responsiveViewport) || !panel || !toolbar || !webview) return;
 
     const rect = panel.getBoundingClientRect();
     const width = Math.floor(rect.width);
@@ -27124,11 +28307,12 @@ function syncBrowserViewport(tabId = activeRightSidebarTab) {
     panel.style.setProperty('--browser-toolbar-height', `${Math.ceil(toolbarHeight)}px`);
     const viewport = controller.responsiveViewport;
     if (viewport) {
-      const scale = Math.min(1, width / viewport.width, height / viewport.height);
+      const phone = controller.phoneShell?.fit(viewport, width, height, Math.ceil(toolbarHeight));
+      const scale = phone?.scale ?? Math.min(1, width / viewport.width, height / viewport.height);
       controller.viewportScale = scale;
       Object.assign(webview.style, {
-        position: 'absolute', top: `${Math.ceil(toolbarHeight)}px`,
-        left: `${Math.max(0, (width - viewport.width * scale) / 2)}px`,
+        position: 'absolute', top: `${phone?.top ?? Math.ceil(toolbarHeight)}px`,
+        left: `${phone?.left ?? Math.max(0, (width - viewport.width * scale) / 2)}px`,
         width: `${viewport.width}px`, height: `${viewport.height}px`,
         transformOrigin: 'top left', transform: `scale(${scale})`
       });
@@ -27145,9 +28329,13 @@ function syncBrowserViewport(tabId = activeRightSidebarTab) {
     const rawZoom = Math.max(0.55, Math.min(1, width / 840));
     const zoom = controller.manualZoom ?? (Math.round(rawZoom * 50) / 50);
     applyBrowserZoom(controller, zoom);
-    updateBrowserHorizontalThumb(controller);
-    void syncBrowserHorizontalScroll(controller);
-  });
+    if (!controller.playback) {
+      updateBrowserHorizontalThumb(controller);
+      void syncBrowserHorizontalScroll(controller);
+    }
+  };
+  if (immediate) layout();
+  else controller.resizeFrame = requestAnimationFrame(layout);
 }
 
 function setBrowserPanelOpen(open) {
@@ -27171,7 +28359,7 @@ async function resolveBrowserUrl(input, runCtx) {
 
   let abs = s;
   if (!/^[a-zA-Z]:[\\/]/.test(s) && !s.startsWith('\\\\')) {
-    const workspace = String(runCtx?.workspace || state.currentSession?.workspace || state.config?.workspace || '').replace(/[\\/]+$/, '');
+    const workspace = String(runCtx?.workspace || '').replace(/[\\/]+$/, '');
     if (!workspace) throw new Error('当前任务没有工作区');
     abs = `${workspace}\\${s.replace(/^[\\/]+/, '')}`;
   }
@@ -27179,7 +28367,7 @@ async function resolveBrowserUrl(input, runCtx) {
   return 'file:///' + encodeURI(norm.replace(/^([a-zA-Z]:)/, '$1'));
 }
 
-async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', operationId = '', tabId = '', reuse = '' } = {}) {
+async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', operationId = '', tabId = '', reuse = '', purpose } = {}) {
   const ownerRunId = String(runId || runCtx?.runId || '');
   if (!ownerRunId) {
     return { ok: false, error: '内置浏览器缺少当前 Agent 任务身份。', code: 'BROWSER_RUN_ID_REQUIRED' };
@@ -27233,7 +28421,8 @@ async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', o
       agentRunId: ownerRunId,
       agentOwned: true,
       agentWorkspace: scope.workspace,
-      agentSessionId: scope.sessionId
+      agentSessionId: scope.sessionId,
+      panelOwnerSessionId: runCtx?.panelOwnerSessionId || ''
     });
     if (!tab) return { ok: false, error: '无法创建 Agent 专属浏览器标签页。', code: 'BROWSER_TAB_CREATE_FAILED' };
     browser = getBrowserTabController(tab.id);
@@ -27249,6 +28438,13 @@ async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', o
   if (!setBrowserAgentControl(browser, true, { runId: ownerRunId })) {
     return { ok: false, error: '该标签页正被其他任务操控，请使用当前任务的独立标签页。', code: 'BROWSER_TAB_OWNED' };
   }
+  if (window.YanBrowserPhoneShell?.sync(browser, purpose)) syncBrowserViewport(browser.id, { immediate: true });
+  // Opening/expanding the panel and attaching its guest happen in the same
+  // turn. Give Chromium the final bounds before navigation starts; relying on
+  // a later tab click or a throttled animation frame leaves a blank surface.
+  if (autoExpose && browserControllerVisibleInCurrentSession(browser)) {
+    syncBrowserViewport(browser.id, { immediate: true });
+  }
   if (attachOnly) {
     return {
       ok: true,
@@ -27263,7 +28459,7 @@ async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', o
   }
   try {
     const navigation = browser.agent?.enqueueAction
-      ? await browser.agent.enqueueAction(operationId, signal => browser.navigate(url, { waitForLoad: true, signal }))
+      ? await browser.agent.enqueueAction(operationId, signal => browser.navigate(url, { waitForLoad: true, signal }), { interactive: !created })
       : await browser.navigate(url, { waitForLoad: true });
     if (!navigation?.url) return navigation;
     return {
@@ -27278,6 +28474,26 @@ async function agentOpenBuiltinBrowser(urlOrPath, { runCtx = null, runId = '', o
     return { ok: false, error: `内置浏览器加载失败：${error.message}` };
   }
 }
+
+api.onBrowserUserInput?.(({ id } = {}) => {
+  for (const controller of browserTabControllers.values()) {
+    if (!controller.agentControlActive || !controller.domReady) continue;
+    try {
+      if (controller.webview.getWebContentsId() === id) controller.agent?.interruptForUser();
+    } catch { /* Closed guest. */ }
+  }
+});
+
+api.onBrowserUserEscape?.(({ id } = {}) => {
+  for (const controller of browserTabControllers.values()) {
+    if (!controller.agentControlActive || !controller.domReady) continue;
+    try {
+      if (controller.webview.getWebContentsId() !== id) continue;
+      releaseBrowserAgentControl(controller.agentRunId, { userReleased: true });
+      toast('已退出 Agent 网页操控');
+    } catch { /* A tab may close while its input event is in flight. */ }
+  }
+});
 
 async function executeBrowserAgentCommand(detail = {}) {
   const action = String(detail.action || '');
@@ -27294,19 +28510,21 @@ async function executeBrowserAgentCommand(detail = {}) {
       : runCtx ? runCtx.sessionId : state.currentSession?.id || '')
   };
   if (action === 'request_acceptance_upgrade') {
-    if (!runCtx || runCtx.shouldAbort || agentPermissionRequest || agentQuestionRequest) return { ok: false, code: 'BROWSER_APPROVAL_UNAVAILABLE' };
+    const owner = runCtx || findRunCtxByRunId(params.yan_desktop_run_id);
+    if (!owner || owner.shouldAbort || agentPermissionRequest || agentQuestionRequest) return { ok: false, code: 'BROWSER_APPROVAL_UNAVAILABLE' };
     const { decision } = await requestAgentPermission({
-      requestId: `browser-upgrade:${operationId}`,
+      requestId: `browser-upgrade:${runId}:${operationId}`,
       title: '内置浏览器验收现请求严谨模式，是否允许？',
       description: '允许一次仅对当前这轮任务生效；总是允许会记住后续升级授权。重新选择验收程度可撤销此授权。',
-      detail: String(params.reason || ''), sessionId: runCtx.sessionId,
+      detail: String(params.reason || ''), sessionId: owner.sessionId,
       onceLabel: '允许一次', denyLabel: '不允许', alwaysToast: '已允许后续内置浏览器验收升级'
-    }, runCtx);
-    return { ok: ['once', 'always'].includes(decision) && !runCtx.shouldAbort, decision };
+    }, owner);
+    return { ok: ['once', 'always'].includes(decision) && !owner.shouldAbort, decision };
   }
   if (action === 'cancel' || action === 'release') {
-    if (agentPermissionRequest?.runCtx === runCtx && agentPermissionRequest?.requestId.startsWith('browser-upgrade:')
-      && (action === 'release' || agentPermissionRequest.requestId === `browser-upgrade:${params.operation_id || operationId}`)) settleAgentPermission('deny', { silent: true });
+    const prefix = `browser-upgrade:${runId}:`;
+    if (agentPermissionRequest?.requestId.startsWith(prefix)
+      && (action === 'release' || agentPermissionRequest.requestId === prefix + (params.operation_id || operationId))) settleAgentPermission('deny', { silent: true });
   }
   if (action === 'cancel') {
     if (!runId) return { ok: false, code: 'BROWSER_RUN_CONTEXT_MISSING' };
@@ -27334,10 +28552,12 @@ async function executeBrowserAgentCommand(detail = {}) {
       operationId,
       tabId: params.tab_id,
       reuse: params.reuse,
+      purpose: params.purpose,
       runCtx: runCtx || {
         runId,
         workspace: scope.workspace,
-        sessionId: scope.sessionId
+        sessionId: scope.sessionId,
+        panelOwnerSessionId: String(params.yan_panel_owner_session_id || '')
       }
     });
   }
@@ -27375,22 +28595,22 @@ async function executeBrowserAgentCommand(detail = {}) {
   const agent = controller.agent;
   if (!agent) return { ok: false, error: 'Yan 内置浏览器 Agent 控制器未就绪。', code: 'BROWSER_AGENT_NOT_READY' };
 
-  const runAgentAction = async operation => {
-    try {
-      return await agent.enqueueAction(operationId, operation);
-    } finally {
-      if (controller.agentControlActive) controller.agentInputShield?.focus({ preventScroll: true });
-    }
-  };
+  const runAgentAction = operation => agent.enqueueAction(operationId, operation, {
+    interactive: ['click', 'type', 'select', 'check', 'hover', 'focus', 'drag', 'pointer', 'press', 'scroll',
+      'reload', 'back', 'forward', 'set_viewport', 'evaluate', 'apply_annotation'].includes(action),
+    observation: action === 'snapshot' || action === 'screenshot'
+  });
 
   // Hard gate: quick acceptance may not sign off a page that needs real
   // scrutiny. This is enforced here, not left to the prompt, because a fast
   // "looks fine" on a login/checkout/3D page is worse than a slow honest check.
   if (params.purpose === 'frontend_acceptance' && action !== 'request_acceptance_upgrade') {
     const prefs = state.config?.browser || {};
-    const quick = prefs.acceptanceLevel === 'quick'
-      && prefs.acceptanceUpgradeAlways !== true
-      && runCtx?.browserAcceptanceRigorous !== true;
+    const quick = typeof params.yan_acceptance_rigorous_allowed === 'boolean'
+      ? !params.yan_acceptance_rigorous_allowed
+      : prefs.acceptanceLevel === 'quick'
+        && prefs.acceptanceUpgradeAlways !== true
+        && runCtx?.browserAcceptanceRigorous !== true;
     if (quick) {
       // Probe every time: the static signals are cheap, and the write monitor's
       // state changes without the URL changing. On a blocked guest the probe
@@ -27423,7 +28643,7 @@ async function executeBrowserAgentCommand(detail = {}) {
     const viewport = setBrowserResponsiveViewport(controller, params);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const actual = await controller.webview.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve({ width: innerWidth, height: innerHeight }))))');
-    return { ok: true, viewport: actual, requested: viewport, mode: viewport ? 'responsive' : 'auto',
+    return { ok: true, viewport: actual, requested: viewport, mode: viewport ? 'responsive' : 'auto', phoneShell: !!controller.phoneShell,
       output: `浏览器视口：${actual.width} × ${actual.height} CSS px。请重新获取快照或截图。` };
   }));
   if (action === 'snapshot') return runAgentAction(() => agent.snapshot());
@@ -27471,6 +28691,7 @@ async function executeBrowserAgentCommand(detail = {}) {
       canGoForward: !!controller.webview?.canGoForward?.(),
       tabId: controller.id,
       responsiveViewport: controller.responsiveViewport || null,
+      phoneShell: !!controller.phoneShell,
       dedicatedAgentTab: true,
       agentControlled: controller.agentControlActive
     };
@@ -27486,6 +28707,7 @@ async function executeBrowserAgentCommand(detail = {}) {
     }
     const url = () => controller.webview?.getURL?.() || '';
     const withStep = (step, code, message, cause) => {
+      if (/^BROWSER_USER_/.test(cause?.code || '') || cause?.name === 'AbortError') return cause;
       const error = new Error(message);
       error.code = code;
       error.step = step;
@@ -27493,6 +28715,7 @@ async function executeBrowserAgentCommand(detail = {}) {
       return error;
     };
     const attempt = async () => {
+      await agent.checkCollaboration();
       const navigation = agent.waitForNavigation(5_000);
       if (action === 'back') controller.webview.goBack();
       else if (action === 'forward') controller.webview.goForward();
@@ -27521,7 +28744,7 @@ async function executeBrowserAgentCommand(detail = {}) {
       const first = await attempt();
       return { ok: true, url: url(), ...first };
     } catch (error) {
-      if (error?.code === 'BROWSER_TAB_CLOSED' || error?.silent) throw error;
+      if (error?.code === 'BROWSER_TAB_CLOSED' || error?.silent || error?.name === 'AbortError' || /^BROWSER_USER_/.test(error?.code || '')) throw error;
       // Only reload is safe to retry: repeating back/forward would move another
       // step through history. A transient guest stall usually clears on reload.
       if (action !== 'reload') {
@@ -27567,7 +28790,7 @@ function normalizeBrowserAddress(input) {
   return `https://www.bing.com/search?q=${encodeURIComponent(value)}`;
 }
 
-function createBrowserTabController(tab) {
+function createBrowserTabController(tab, playbackPartition) {
   const template = $('#browserTabTemplate');
   const host = $('#rsBrowserHost');
   if (!template || !host || tab.poppedOut || browserTabControllers.has(tab.id)) return browserTabControllers.get(tab.id) || null;
@@ -27589,11 +28812,15 @@ function createBrowserTabController(tab) {
   const xScrollTrack = fragment.querySelector('[data-browser-role="x-scroll-track"]');
   const xScrollThumb = fragment.querySelector('[data-browser-role="x-scroll-thumb"]');
   const agentTakeover = fragment.querySelector('[data-browser-role="agent-takeover"]');
-  const agentInputShield = fragment.querySelector('[data-browser-role="agent-input-shield"]');
   const agentCursor = fragment.querySelector('[data-browser-role="agent-cursor"]');
-  const agentControlLabel = fragment.querySelector('[data-browser-role="agent-control-label"]');
-  const agentControlLabelButton = fragment.querySelector('.browser-agent-control-label-button');
   if (!root || !panel || !toolbar || !webview || !urlInput) return null;
+
+  // Select the partition before attachment; never upgrade an ordinary guest.
+  if (tab.playback) {
+    if (!playbackPartition) throw new Error('预览标签缺少隔离会话');
+    webview.setAttribute('partition', playbackPartition);
+    webview.removeAttribute('allowpopups');
+  }
 
   root.id = `rs-${tab.id}`;
   root.dataset.browserTabId = tab.id;
@@ -27613,25 +28840,8 @@ function createBrowserTabController(tab) {
     button.title = button.textContent.trim();
     button.setAttribute('aria-label', button.title);
     button.addEventListener('click', () => {
-      if (button.dataset.startTool === 'browser') urlInput.focus();
-      else openRightSidebarTool(button.dataset.startTool);
+      openRightSidebarTool(button.dataset.startTool);
     });
-  });
-  root.querySelectorAll('[data-start-url]').forEach(button => {
-    button.addEventListener('click', () => {
-      controller.navigate(button.dataset.startUrl, { waitForLoad: true })
-        .catch(reportBrowserLoadFailure);
-    });
-  });
-  root.querySelectorAll('.side-start-sites img').forEach(icon => {
-    icon.addEventListener('error', () => {
-      icon.hidden = true;
-      const fallback = document.createElement('span');
-      fallback.className = 'side-start-site-fallback';
-      fallback.setAttribute('aria-hidden', 'true');
-      fallback.innerHTML = RIGHT_SIDEBAR_TOOLS.browser.icon;
-      icon.replaceWith(fallback);
-    }, { once: true });
   });
   host.appendChild(fragment);
   const controller = {
@@ -27649,15 +28859,13 @@ function createBrowserTabController(tab) {
     agentRunId: String(tab.agentRunId || ''),
     agentOwned: tab.agentOwned === true || !!tab.agentRunId,
     agentWorkspace: String(tab.agentWorkspace || ''),
+    panelOwnerSessionId: String(tab.panelOwnerSessionId || ''),
     agentSessionId: String(tab.agentSessionId || ''),
     agentScopeKey: String(tab.agentScopeKey || browserScopeKey(tab.agentWorkspace, tab.agentSessionId)),
     agentControlActive: false,
     agentControlReleased: false,
     agentTakeover,
-    agentInputShield,
     agentCursor,
-    agentControlLabel,
-    agentControlLabelButton,
     consoleEntries: [],
     loadErrors: [],
     resizeFrame: 0,
@@ -27688,6 +28896,38 @@ function createBrowserTabController(tab) {
     pendingLoadCancels: new Set()
   };
   browserTabControllers.set(tab.id, controller);
+  if (tab.playback) {
+    controller.playback = true;
+    // Keep the capability token out of the address, history and diagnostics,
+    // but show the real page address and keep the ordinary toolbar.
+    const label = tab.label || '预览';
+    controller.pendingNavigation = { url: label };
+    setBrowserPageState(controller, label);
+    urlInput.readOnly = true;
+    urlInput.value = urlInput.title = label;
+    urlInput.setAttribute('aria-label', label);
+    xScrollbar?.remove();
+    // dom-ready precedes the initial about:blank finish event. Starting a
+    // second navigation there can let the old finish settle loadURL early.
+    controller.readyForPlayback = new Promise((resolve, reject) => {
+      const fail = () => { clearTimeout(timer); reject(new Error('隔离预览标签初始化失败')); };
+      const timer = setTimeout(fail, 5000);
+      controller.pendingLoadCancels.add(fail);
+      webview.addEventListener('did-finish-load', () => {
+        clearTimeout(timer);
+        controller.pendingLoadCancels.delete(fail);
+        controller.domReady = true;
+        resolve();
+      }, { once: true });
+    });
+    webview.addEventListener('render-process-gone', () => {
+      setBrowserErrorState(controller, { crash: true, description: '预览页面已关闭' });
+      errorState?.querySelector('[data-browser-error-action="retry"]')?.remove();
+    });
+    controller.observer = new ResizeObserver(() => syncBrowserViewport(tab.id));
+    controller.observer.observe(panel);
+    return controller;
+  }
   root.querySelector('[data-browser-action="popout-restore"]')?.addEventListener('click', () => {
     const current = openRightSidebarTabs.find(item => item.id === tab.id);
     if (current?.poppedOut) void api.browserWindowRequestRestore?.(tab.id);
@@ -27726,6 +28966,10 @@ function createBrowserTabController(tab) {
       .then(result => { root.dataset.sleeping = String(result.sleeping); })
       .catch(() => {});
   };
+  root.addEventListener('pointerdown', event => {
+    if (!controller.domReady || !event.target.closest('[data-browser-action], [data-browser-zoom], .browser-x-scrollbar')) return;
+    void api.browserCollaboration(webview.getWebContentsId(), { action: 'human' }).catch(() => {});
+  }, true);
   controller.lifecycleObserver = new MutationObserver(reportActivity);
   controller.lifecycleObserver.observe(root, { attributes: true, attributeFilter: ['class'] });
   controller.lifecycleObserver.observe($('#app'), { attributes: true, attributeFilter: ['class'] });
@@ -27760,6 +29004,8 @@ function createBrowserTabController(tab) {
     panel,
     status,
     onPointer: detail => updateBrowserAgentCursor(controller, detail),
+    syncViewport: () => syncBrowserViewport(controller.id, { immediate: true }),
+    isUserEditing: () => controller.addressEditing,
     getDiagnostics: () => ({
       console: controller.consoleEntries.slice(-60),
       loadErrors: controller.loadErrors.slice(-30)
@@ -27767,30 +29013,6 @@ function createBrowserTabController(tab) {
   }) || null;
   setBrowserPageState(controller, 'about:blank');
   updateBrowserFocusControls();
-
-  agentInputShield?.addEventListener('pointerdown', event => {
-    event.preventDefault();
-    event.stopPropagation();
-    agentInputShield.focus({ preventScroll: true });
-  });
-  agentInputShield?.addEventListener('wheel', event => {
-    event.preventDefault();
-    event.stopPropagation();
-  }, { passive: false });
-  agentInputShield?.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !controller.agentControlActive) return;
-    event.preventDefault();
-    event.stopPropagation();
-    releaseBrowserAgentControl(controller.agentRunId, { userReleased: true });
-    toast('已退出 Agent 网页操控');
-  });
-  agentControlLabelButton?.addEventListener('click', event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!controller.agentControlActive) return;
-    releaseBrowserAgentControl(controller.agentRunId, { userReleased: true });
-    toast('已退出 Agent 网页操控');
-  });
 
   controller.observer = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => syncBrowserViewport(tab.id))
@@ -27950,6 +29172,8 @@ function createBrowserTabController(tab) {
   controller.navigate = async (input, { waitForLoad = false, retryNetwork = true, signal } = {}) => {
     const url = normalizeBrowserAddress(input);
     if (!url) return { url: '' };
+    // Reject before placing a playback token in normal tab metadata/diagnostics.
+    if (url.startsWith('http:')) await api.browserCheckOrdinaryAddress(url);
     await waitForBrowserDomReady(controller);
     if (controller.destroyed) throw browserTabClosedError();
     setBrowserErrorState(controller, null);
@@ -27976,6 +29200,12 @@ function createBrowserTabController(tab) {
     }
   };
 
+  root.querySelector('[data-browser-role="start-url"]')?.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    const target = event.currentTarget.value.trim();
+    if (target) controller.navigate(target, { waitForLoad: true }).catch(reportBrowserLoadFailure);
+  });
   root.querySelector('[data-browser-action="go"]')?.addEventListener('click', () => {
     const target = controller.addressDraft || urlInput.value;
     controller.addressEditing = false;
@@ -27996,9 +29226,12 @@ function createBrowserTabController(tab) {
     controller.addressEditing = true;
     syncBrowserAddressInput(controller);
     controller.addressDraft = urlInput.value;
-    requestAnimationFrame(() => urlInput.select());
+    // Select before the next input event. A deferred select can race typing or
+    // paste and replace/append text after the user has already begun editing.
+    urlInput.select();
   });
   urlInput.addEventListener('input', () => {
+    if (controller.domReady) void api.browserCollaboration(webview.getWebContentsId(), { action: 'human' }).catch(() => {});
     if (controller.addressEditing) controller.addressDraft = urlInput.value;
   });
   urlInput.addEventListener('blur', (event) => {
@@ -28041,17 +29274,18 @@ function createBrowserTabController(tab) {
     Promise.resolve(write).then(() => toast('地址已复制')).catch(() => toast('复制失败'));
   });
 
+  const historyManage = root.querySelector('[data-browser-history-manage]');
+  historyManage.append(root.querySelector('[data-browser-menu="clear"] svg').cloneNode(true));
+  historyManage.addEventListener('click', () => {
+    closeAllBrowserSettingsMenus();
+    openSettings('browser');
+    settingsOverlay.querySelector('#browserManage')?.click();
+  });
   root.querySelectorAll('[data-browser-menu]').forEach(button => {
     button.addEventListener('click', () => {
       const action = button.dataset.browserMenu;
+      if (action === 'history') { void showBrowserHistoryPanel(controller); return; }
       closeAllBrowserSettingsMenus();
-      if (action === 'composer') {
-        controller.composerHidden = !controller.composerHidden;
-        if (browserFocusMode) setBrowserFocusComposerMode(controller.composerHidden ? 'minimized' : 'standby');
-        root.classList.toggle('browser-composer-hidden', controller.composerHidden);
-        button.textContent = controller.composerHidden ? '显示输入框' : '隐藏输入框';
-        return;
-      }
       openSettings('browser');
       const targets = { passwords: '#browserPasswordsManage', downloads: '#browserDownloadsManage', history: '#browserManage', clear: '#tab-browser [data-browser-clear]' };
       if (targets[action]) settingsOverlay.querySelector(targets[action])?.click();
@@ -28113,6 +29347,7 @@ function createBrowserTabController(tab) {
     setBrowserPageState(controller, e.url);
     updateBrowserTabLabel(tab.id, '', e.url);
     updateBrowserTabFavicon(tab.id, []);
+    syncBrowserViewport(tab.id, { immediate: true });
     void syncBrowserHorizontalScroll(controller);
   });
   webview.addEventListener('did-navigate-in-page', (e) => {
@@ -28213,6 +29448,7 @@ function destroyBrowserTabController(tabId, { userInitiated = false } = {}) {
   }
   controller.pendingLoadCancels?.clear();
   controller.annotations?.dispose();
+  controller.phoneShell?.dispose();
   const ownerRunId = String(controller.agentRunId || '');
   if (ownerRunId && agentBrowserTabsByRun.get(ownerRunId) === tabId) {
     agentBrowserTabsByRun.delete(ownerRunId);

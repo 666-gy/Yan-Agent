@@ -58,7 +58,9 @@
 
 !macro RunYanPathUpdate ACTION
   !insertmacro RunYanPathUpdateForScope "${ACTION}" "User"
-  !insertmacro RunYanPathUpdateForScope "${ACTION}" "Machine"
+  ${If} $installMode == "all"
+    !insertmacro RunYanPathUpdateForScope "${ACTION}" "Machine"
+  ${EndIf}
 
   System::Call 'Kernel32::SetEnvironmentVariable(t "YAN_AGENT_PATH_SCOPE", p 0) i.r0'
   System::Call 'Kernel32::SetEnvironmentVariable(t "YAN_AGENT_PATH_DIR", p 0) i.r0'
@@ -70,12 +72,64 @@
   Var YanAddToPathCheckbox
   Var YanAddToPathRequested
 
+  !macro customInstallMode
+    ${If} $installMode == "all"
+      StrCpy $isForceMachineInstall "1"
+    ${Else}
+      StrCpy $isForceCurrentInstall "1"
+    ${EndIf}
+  !macroend
+
   !include "${BUILD_RESOURCES_DIR}\setup-ui\setup-ui.nsh"
 
   !macro customInit
+    ; Old clients open the EXE without arguments. Recognize their update cache
+    ; so legacy clients also skip the wizard and relaunch automatically.
+    StrCpy $YanUpdateRestart "0"
+    SetShellVarContext current
+    ${If} $EXEDIR == "$APPDATA\yan-agent\update-cache"
+      SetSilent silent
+      StrCpy $YanUpdateRestart "1"
+      Sleep 2000
+    ${EndIf}
+    ; Retain the registered path and scope even when an older updater supplies
+    ; /currentuser. Never migrate an existing machine installation implicitly.
+    ReadRegStr $R7 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $R6 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $R7 != ""
+    ${AndIf} $R6 != ""
+      MessageBox MB_OK|MB_ICONEXCLAMATION "检测到当前用户和全用户两份安装注册。为避免覆盖错误目录，更新已停止。请先确认要保留的安装目录并修复重复注册。"
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+    ${If} $R7 != ""
+      StrCpy $hasPerMachineInstallation "0"
+      StrCpy $hasPerUserInstallation "1"
+      !insertmacro setInstallModePerUser
+    ${ElseIf} $R6 != ""
+      StrCpy $hasPerMachineInstallation "1"
+      StrCpy $hasPerUserInstallation "0"
+      !insertmacro setInstallModePerAllUsers
+    ${EndIf}
+    ; Elevate before showing the custom UI. Propagate cancellation/failure:
+    ; the builder's default silent branch quits without setting a failure code.
+    ${If} $installMode == "all"
+    ${AndIfNot} ${UAC_IsAdmin}
+      !insertmacro UAC_RunElevated
+      ${If} $0 == 0
+        SetErrorLevel $2
+      ${Else}
+        SetErrorLevel $0
+      ${EndIf}
+      Quit
+    ${EndIf}
     StrCpy $YanAddToPathRequested "1"
     ClearErrors
     ReadRegDWORD $R8 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" "AddToPath"
+    ${If} ${Errors}
+      ClearErrors
+      ReadRegDWORD $R8 HKLM "${INSTALL_REGISTRY_KEY}" "AddToPath"
+    ${EndIf}
     ${IfNot} ${Errors}
       StrCpy $YanAddToPathRequested $R8
     ${EndIf}
@@ -94,14 +148,14 @@
       Abort
     ${EndIf}
 
-    ${NSD_CreateLabel} 0 0 100% 22u "选择是否将 Yan Agent 的安装目录同时加入用户与系统 PATH。"
+    ${NSD_CreateLabel} 0 0 100% 22u "选择是否将 Yan Agent 的安装目录加入当前用户 PATH。"
     Pop $R8
     ${NSD_CreateCheckbox} 0 32u 100% 18u "加入 PATH（推荐）"
     Pop $YanAddToPathCheckbox
     ${If} $YanAddToPathRequested == "1"
       ${NSD_Check} $YanAddToPathCheckbox
     ${EndIf}
-    ${NSD_CreateLabel} 18u 54u 94% 34u "启用后，IDE、PowerShell 和命令提示符可以直接定位并启动 Yan Agent。安装程序将请求管理员权限，新终端窗口会自动生效。"
+    ${NSD_CreateLabel} 18u 54u 94% 34u "启用后，IDE、PowerShell 和命令提示符可以直接定位并启动 Yan Agent。无需管理员权限，新终端窗口会自动生效。"
     Pop $R8
 
     nsDialogs::Show

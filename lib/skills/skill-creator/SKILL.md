@@ -15,7 +15,7 @@ This copy is bundled with Yan Agent. Treat Yan Agent's own Skill store as the on
 authority for Skill installation, discovery, invocation, and deletion.
 
 - Never create, edit, or delete Skills in Codex's `.codex/skills`, an external `.agents/skills`, or another application's Skill directory. Read-only inspection of one named external Skill is allowed only when the user explicitly asks to use or adapt it in this turn; keep every new or updated Skill in Yan Agent's managed Skill root.
-- Use Yan Agent's Skill MCP and its configured official Skill store when a Skill must be installed or updated. For a standalone document, call `create_skill` with `id`, `name`, `description`, and `prompt`. For a complete package, prepare a folder inside the current task's working directory containing `SKILL.md` with name/description frontmatter and any needed `scripts/`, `references/`, and `assets/`; check its instructions and resources, then call `create_skill` with `id`, `source_directory`, and the current `task_id`. The tool copies the full package into the official store, rejects symbolic links, and returns the installed directory and file counts. Pass `replace_existing: true` only when updating an existing Skill; its previous version is quarantined. The runtime supplies the managed path; do not guess it from the host machine.
+- Use Yan Agent's Skill MCP and its configured official Skill store when a Skill must be installed or updated. For a standalone document, call `create_skill` with `id`, `name`, `description`, and `prompt`. For a complete package, prepare a folder inside the current task's working directory containing `SKILL.md` with name/description frontmatter and any needed `scripts/`, `references/`, and `assets/`; check its instructions and resources, then call `create_skill` with `id` and `source_directory`. The tool copies the full package into the official store, rejects symbolic links, and returns the installed directory and file counts. Pass `replace_existing: true` only when updating an existing Skill; its previous version is quarantined. The runtime supplies the managed path; do not guess it from the host machine.
 - The scripts and references shipped beside this file are reusable resources for the bundled Skill. A working folder is staging only; finish installation with `create_skill` so the skill appears in Yan's skill catalog, and report the returned result rather than treating a local folder as an installed skill.
 - Installation is a Skill-store operation and remains available in a blank conversation; it does not require a workspace.
 
@@ -301,7 +301,7 @@ Skip this step only if the skill being developed already exists. In this case, c
 
 When the draft is complete, validate its frontmatter and call the Yan Skills MCP `create_skill` tool so it is written to the official managed Skill directory and appears in the catalog immediately. Do not use a workspace file tool or an external agent directory as the installation target.
 
-For a document-only skill, the MCP writes `SKILL.md` and managed metadata. For a multi-file skill, prepare the complete folder in the task's working directory and pass `source_directory` plus `task_id`; the MCP copies scripts, references, assets and optional metadata together. Validate the package before publishing it.
+For a document-only skill, the MCP writes `SKILL.md` and managed metadata. For a multi-file skill, prepare the complete folder in the task's working directory and pass `source_directory`. The MCP copies scripts, references, assets and optional metadata together. Validate the package before publishing it.
 
 After `create_skill` succeeds, the user can refresh the Skill page to see it. For a requested revision, republish the complete updated folder with `replace_existing: true` so its resources remain included.
 
@@ -357,7 +357,7 @@ scripts/quick_validate.py <path/to/skill-folder>
 
 The validation script checks YAML frontmatter format, required fields, and naming rules. If validation fails, fix the reported issues and run the command again.
 
-After validation, install the complete working folder with `create_skill({ id, source_directory, task_id })`. For an update use `replace_existing: true`. Re-read the installed skill with `read_skill` and check its resource list before reporting completion. Do not replace a multi-file package with a prompt-only call, which would discard its resources.
+After validation, install the complete working folder with `create_skill({ id, source_directory })`. For an update use `replace_existing: true`. Re-read the installed skill with `read_skill` and check its resource list before reporting completion. Do not replace a multi-file package with a prompt-only call, which would discard its resources.
 
 ### Step 6: Iterate
 

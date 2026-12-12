@@ -5,7 +5,7 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&
 const escapeAttr = escapeHtml;
 const AGENT_URL_PATTERN = /(?:https?:\/\/|file:\/\/|www\.)[^\s<>"'`]+/gi;
 const AGENT_MARKDOWN_LINK_PATTERN = /(?<!!)\[([^\]\r\n]+)\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s()<>]|\([^()\r\n]*\))+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g;
-const AGENT_MARKDOWN_IMAGE_PATTERN = /!\[([^\]\r\n]*)\]\(\s*([^\s<>"')]+)\s*\)/gi;
+const AGENT_MARKDOWN_IMAGE_PATTERN = /!\[([^\]\r\n]*)\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s()<>]|\([^()\r\n]*\))+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g;
 
 
 const THINKING_GALAXY_ICON = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16.005 15.108a5.041 6.52 28.25 00-8.008-6.217 5.041 6.52 28.25 008.008 6.217A11.884 7.288-60.76 014.029 7.001\"/><path d=\"M17 21h.01\"/><path d=\"M7 3h.01\"/><path d=\"M7.997 8.891a11.885 7.288-60.756 0111.977 8.107\"/><circle cx=\"12\" cy=\"12\" r=\"1\" fill=\"currentColor\"/></svg>";
@@ -113,8 +113,8 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
   if (String(text).length > 200000) return `<pre>${escapeHtml(String(text))}</pre>`;
   // 先抽出代码块，避免其内部内容被后续规则误处理
   const codeBlocks = [];
-  let t = String(text).replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    codeBlocks.push(code.replace(/\n$/, ''));
+  let t = String(text).replace(/```([^\s`]*)(?:[^\r\n]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    codeBlocks.push({ language: lang, code: code.replace(/\r?\n$/, '') });
     return `\u0000CODE${codeBlocks.length - 1}\u0000`;
   });
   const inlineCodes = [];
@@ -140,8 +140,8 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
     return `\u0000AGENTIMAGE${agentImages.length - 1}\u0000`;
   };
   // Preserve standard Markdown images before link auto-detection. External
-  // images must be HTTPS; local images are restricted to the active workspace.
-  t = t.replace(AGENT_MARKDOWN_IMAGE_PATTERN, (match, alt, url) => saveAgentImage(alt, url) || match);
+  // Local embeds are limited to workspace images and Yan-generated assets.
+  t = t.replace(AGENT_MARKDOWN_IMAGE_PATTERN, (match, alt, angledUrl, url) => saveAgentImage(alt, angledUrl || url) || match);
   // Preserve explicit Markdown links before auto-linking bare URLs.
   t = t.replace(AGENT_MARKDOWN_LINK_PATTERN, (match, label, angledUrl, url) => saveAgentLink(label, angledUrl || url) || match);
   t = t.replace(AGENT_URL_PATTERN, match => {
@@ -182,7 +182,8 @@ function renderMarkdown(text, { softBreaks = false } = {}) {
   }).join('\n');
   // 还原代码块（内容做转义）
   t = t.replace(/\u0000CODE(\d+)\u0000/g, (_, i) =>
-    `<div class="md-code-block"><span class="md-code-kind">纯文本</span><button type="button" class="md-code-copy" data-state="idle" aria-label="复制整段代码" aria-live="polite" title="复制整段代码">${ICONS.copy}</button><pre><code>${escapeHtml(codeBlocks[Number(i)])}</code></pre></div>`);
+    window.YanMessageCode?.render(codeBlocks[Number(i)].code, codeBlocks[Number(i)].language, ICONS.copy) ||
+    `<div class="md-code-block"><span class="md-code-kind">纯文本</span><button type="button" class="md-code-copy" data-state="idle" aria-label="复制整段代码" aria-live="polite" title="复制整段代码">${ICONS.copy}</button><pre><code>${escapeHtml(codeBlocks[Number(i)].code)}</code></pre></div>`);
   t = t.replace(/\u0000AGENTLINK(\d+)\u0000/g, (_, i) => {
     const link = agentLinks[Number(i)];
     return link ? buildAgentUrlLink(link.label, link.url) : '';

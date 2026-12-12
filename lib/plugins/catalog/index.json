@@ -24,7 +24,7 @@
     "logo": "assets/skill-logos/officecli.png",
     "source": "https://github.com/iOfficeAI/OfficeCLI",
     "requirements": "需要 Node.js；按需安装，首次使用时获取 Office CLI，无需 Microsoft Office。",
-    "digest": "c278e3f6a2e8c88398eed39ef0dcadc1c91c3263162da350a2a8ca27485eb1bc",
+    "digest": "7df10b9e931dc1db9dd3af684cab0d602058890e3d8af25ae5c088941c71707d",
     "presentation": {
       "shortDescription": "创建、编辑和检查 Word、Excel 与 PowerPoint 文档。按需安装，首次使用时准备 Office CLI。",
       "longDescription": "创建、编辑和检查 Word、Excel 与 PowerPoint 文档。按需安装，首次使用时准备 Office CLI。",

@@ -4,6 +4,9 @@
   const ZH_EN = Object.freeze({
     '实验室功能': 'Labs',
     '启用 Intelligent UI': 'Enable Intelligent UI',
+    '启用 Code-Mode': 'Enable Code-Mode', '模型原始返回': 'Raw model output', '工具调用与返回': 'Tool calls and results',
+    '脚本返回': 'Script result', '脚本错误': 'Script error',
+    '调用 · JavaScript': 'Call · JavaScript', '返回 · JSON': 'Result · JSON', '错误 · JSON': 'Error · JSON',
     '实验性功能 · 默认关闭': 'Experimental · Off by default',
     '实验室功能 · 在对话中完成任务的小程序': 'Labs · Mini-apps that complete tasks in chat',
     '让 Agent 按需创建小程序，在对话中完成配色、规划、比较和分步学习，减少切换软件。': 'Let your agent create mini-apps for choosing colors, planning, comparing options, and learning step by step without switching apps.',
@@ -237,7 +240,7 @@
     '写入文件': 'Write files', '允许创建或修改文件': 'Allow creating or modifying files', '执行命令': 'Run commands',
     '允许运行 Shell 命令（谨慎）': 'Allow running shell commands (careful)', '网络访问': 'Network access', '允许调用外部 API': 'Allow calling external APIs',
     '应用': 'Application', '显示桌宠': 'Show desktop pet', '在桌面显示 Yan 宠物窗口': 'Show the Yan pet window on the desktop',
-    '快速启动': 'Quick launch', '在其他软件或桌面上直接呼出快速输入': 'Open quick input from other apps or the desktop',
+    '启动': 'Launch', '快速启动': 'Quick launch', '在其他软件或桌面上直接呼出快速输入': 'Open quick input from other apps or the desktop',
     '子代理': 'Subagents', '选择本轮可以参与协作的角色': 'Choose roles that can collaborate this turn',
     '定位文件、符号与工作区事实': 'Locate files, symbols, and workspace facts', '审阅实现并指出具体风险': 'Review implementation and identify concrete risks',
     '查阅文档、资料与外部来源': 'Read docs, references, and external sources', '运行非变更测试与诊断': 'Run non-mutating tests and diagnostics',

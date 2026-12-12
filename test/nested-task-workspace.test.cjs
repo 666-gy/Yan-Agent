@@ -1,0 +1,22 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const { isNestedWorkspace } = require('../lib/nested-sessions/task-workspace');
+test('only Yan child checkouts are excluded, including their subfolders and directory aliases', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-task-workspace-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const child = path.join(root, '.git', 'yan-builders', 'sess_test');
+  fs.mkdirSync(path.join(child, 'src'), { recursive: true });
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(child, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(isNestedWorkspace(path.join(alias, 'src')), true);
+  assert.equal(isNestedWorkspace(child), true);
+  const project = path.join(root, 'sess_test'); fs.mkdirSync(project);
+  assert.equal(isNestedWorkspace(project), false);
+  const custom = path.join(root, 'repo.git', 'yan-builders', 'sess_test');
+  fs.mkdirSync(custom, { recursive: true });
+  assert.equal(isNestedWorkspace(custom), false);
+  fs.writeFileSync(custom + '.json', '{}');
+  assert.equal(isNestedWorkspace(custom), true);
+});

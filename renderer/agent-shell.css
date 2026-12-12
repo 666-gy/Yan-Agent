@@ -159,20 +159,40 @@
 /* Blank tasks keep attention on the prompt and its environment. */
 .chat-main-column.empty #taskBar,
 #pageChat.empty #rightDock,
-.chat-main-column.empty #taskGitBranchWrap,
-.chat-main-column.empty .task-bar-sep { display: none !important; }
+.chat-main-column.empty #taskGitBranchWrap { display: none !important; }
 .new-task-workspace { display: none; }
+.running-main-session-rows button { display: inline-flex; align-items: center; gap: 6px; }
+.running-main-session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nested-task-view { flex: none; border-radius: var(--r-pill); gap: 2px; padding: 2px 7px; background: var(--accent-soft); color: var(--text-strong); font-size: 12px; }
+.nested-task-view svg { width: 13px; height: 13px; }
+#runningMainSessionsDialog { margin: auto; width: min(420px, calc(100vw - 32px)); max-height: 72vh; padding: 16px; border-radius: 16px; border: 1px solid var(--border); color: var(--text); background: var(--bg-elev); box-shadow: 0 12px 40px #0003; }
+#runningMainSessionsDialog::backdrop { background: #0005; }
+#runningMainSessionsDialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+#runningMainSessionsHeading { margin: 0; color: var(--text-strong, var(--text)); font-size: 16px; font-weight: 700; }
+#runningMainSessionsDialog [data-close] { font-size: 20px; }
+.running-main-session-rows button { width: 100%; padding: 9px 6px; gap: 9px; color: inherit; background: transparent; border: 0; border-radius: 8px; text-align: left; }
+.running-main-session-name { flex: 1; }
+.running-main-session-state { flex: none; color: var(--text-faint); font-size: 11px; }
+.running-main-session-rows { display: flex; flex-direction: column; gap: 2px; max-height: calc(72vh - 64px); overflow: auto; }
 /* One shared outline; the two actions are segments, not circular buttons. */
+.task-bar-actions-pill { display: inline-flex; align-items: center; flex: none; }
 .task-bar-new-task { display: none; }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarFolderWrap {
+#taskBarOpenFolder {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--r-pill);
+  background: transparent; color: var(--text-dim);
+}
+#taskBarOpenFolder:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+#taskBarOpenFolder:disabled { opacity: .4; }
+.app.sidebar-hidden .task-bar-actions-pill {
   align-items: center;
   flex-shrink: 0;
   border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: transparent;
 }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarNewTask,
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarFolder {
+.app.sidebar-hidden #taskBarNewTask,
+.app.sidebar-hidden #taskBarOpenFolder {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -186,16 +206,16 @@
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarNewTask { border-radius: var(--r-pill) 0 0 var(--r-pill); }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarFolder { border-radius: 0 var(--r-pill) var(--r-pill) 0; }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarFolderWrap > button:hover:not(:disabled) {
+.app.sidebar-hidden #taskBarNewTask { border-radius: var(--r-pill) 0 0 var(--r-pill); }
+.app.sidebar-hidden #taskBarOpenFolder { border-radius: 0 var(--r-pill) var(--r-pill) 0; }
+.app.sidebar-hidden .task-bar-actions-pill > button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text) 9%, transparent);
   color: var(--text);
 }
-.app.sidebar-hidden #taskBar.task-bar-locked #taskBarFolderWrap > button:active:not(:disabled) {
+.app.sidebar-hidden .task-bar-actions-pill > button:active:not(:disabled) {
   background: color-mix(in srgb, var(--text) 14%, transparent);
 }
-#taskBarNewTask:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.task-bar-actions-pill > button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 #taskBarNewTask:disabled { opacity: .5; cursor: wait; }
 .app:not(.browser-focus-mode) .chat-main-column.empty .new-task-workspace:not([hidden]) {
   position: relative;
@@ -375,8 +395,8 @@
 .branch-panel .branch-panel-create:active:not(:disabled) { background: var(--bg-active); }
 .branch-panel .branch-panel-create:disabled { opacity: .45; cursor: not-allowed; }
 .branch-panel .branch-panel-create:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.new-task-workspace #taskBarFolderWrap { display: flex; min-width: 0; }
-.app .new-task-workspace #taskBarFolder {
+.new-task-workspace #composerWorkspacePicker { display: flex; min-width: 0; }
+.app .new-task-workspace #composerWorkspaceButton {
   height: 28px;
   min-width: 0;
   max-width: min(360px, 100%);
@@ -392,16 +412,16 @@
   font-size: calc(var(--ui-scale, 14px) * 0.857143);
   font-weight: 400;
 }
-.app .new-task-workspace #taskBarFolder:hover:not(:disabled),
-.app .new-task-workspace #taskBarFolder[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
-.app .new-task-workspace #taskBarFolder:active:not(:disabled) { background: color-mix(in srgb, var(--text) 11%, transparent); }
-.new-task-workspace #taskBarFolder:focus-visible,
+.app .new-task-workspace #composerWorkspaceButton:hover:not(:disabled),
+.app .new-task-workspace #composerWorkspaceButton[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.app .new-task-workspace #composerWorkspaceButton:active:not(:disabled) { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.new-task-workspace #composerWorkspaceButton:focus-visible,
 .new-task-workspace .workspace-choice-item:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.new-task-workspace #taskBarFolder:disabled { opacity: .5; cursor: wait; }
-.new-task-workspace #taskBarFolder[aria-busy="true"] { opacity: .65; }
-.new-task-workspace #taskBarFolder[data-state="error"] { color: var(--danger); }
-.new-task-workspace #taskBarFolder[data-state="success"] { color: var(--text); }
-.new-task-workspace #taskBarFolder > svg { flex-shrink: 0; }
+.new-task-workspace #composerWorkspaceButton:disabled { opacity: .5; cursor: wait; }
+.new-task-workspace #composerWorkspaceButton[aria-busy="true"] { opacity: .65; }
+.new-task-workspace #composerWorkspaceButton[data-state="error"] { color: var(--danger); }
+.new-task-workspace #composerWorkspaceButton[data-state="success"] { color: var(--text); }
+.new-task-workspace #composerWorkspaceButton > svg { flex-shrink: 0; }
 .new-task-workspace .workspace-choice-menu {
   top: auto;
   bottom: calc(100% + 8px);
@@ -911,19 +931,61 @@ body.wallpaper-compat .task-actions-menu .task-action-item.active {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
-/* Project header: the label sits at the start with a single chevron toggle after
-   it (chevron-right = collapse all, chevron-down = expand all). The toggle is
+/* Section headers (项目 / 置顶): the label sits at the start with a single chevron
+   toggle after it (chevron-right = collapse, chevron-down = expand). The toggle is
    hidden until the header is hovered, and stays flat — no border, no hover fill. */
-.sidebar-list-section-header.project-section-header { justify-content: flex-start; gap: 3px; }
-.project-section-header .sidebar-list-section-label { font-size: calc(var(--ui-scale, 14px) * 0.892857); }
-.project-section-header .project-section-actions { opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease); }
-.project-section-header:hover .project-section-actions,
-.project-section-header:focus-within .project-section-actions { opacity: 1; pointer-events: auto; }
-.project-section-header .project-section-action { width: 22px; height: 22px; border: 0; background: transparent; color: var(--text-faint); }
-.project-section-header .project-section-action:hover,
-.project-section-header .project-section-action:active { background: transparent; border: 0; color: var(--text); }
-.app.wallpaper-enabled.wallpaper-compat .project-section-header .project-section-action:hover,
-.app.wallpaper-enabled.wallpaper-compat .project-section-header .project-section-action:active {
+.sidebar-list-section-header:is(.project-section-header, .pinned-section-header) { justify-content: flex-start; gap: 3px; }
+:is(.project-section-header, .pinned-section-header) .sidebar-list-section-label { font-size: calc(var(--ui-scale, 14px) * 0.892857); }
+:is(.project-section-header, .pinned-section-header) .project-section-actions { opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease); }
+:is(.project-section-header, .pinned-section-header):hover .project-section-actions,
+:is(.project-section-header, .pinned-section-header):focus-within .project-section-actions { opacity: 1; pointer-events: auto; }
+:is(.project-section-header, .pinned-section-header) .project-section-action { width: 22px; height: 22px; border: 0; background: transparent; color: var(--text-faint); }
+:is(.project-section-header, .pinned-section-header) .project-section-action:hover,
+:is(.project-section-header, .pinned-section-header) .project-section-action:active { background: transparent; border: 0; color: var(--text); }
+.app.wallpaper-enabled.wallpaper-compat :is(.project-section-header, .pinned-section-header) .project-section-action:hover,
+.app.wallpaper-enabled.wallpaper-compat :is(.project-section-header, .pinned-section-header) .project-section-action:active {
   background: transparent;
   border-color: transparent;
 }
+
+.agent-nested-session-status > span:last-child { overflow-wrap: anywhere; min-width: 0; }
+.agent-nested-session-status:disabled { cursor: default; text-decoration: none; }
+
+/* Scoped child Agent view: chat + native composer/usage, without either shell. */
+.nested-session-panel #appRail,
+.nested-session-panel #sidebar,
+.nested-session-panel #leftResizeHandle,
+.nested-session-panel .titlebar,
+.nested-session-panel #taskBar,
+.nested-session-panel #rightSidebar,
+.nested-session-panel #rightResizeHandle,
+.nested-session-panel #rightDock,
+.nested-session-panel #rightDockLaunch,
+.nested-session-panel #browserFocusStandbyShell,
+.nested-session-panel #browserFocusMinimizedShell,
+.nested-session-panel #browserFocusComposerCollapse { display: none !important; }
+.nested-session-panel #app { --app-rail-w: 0px; --browser-focus-left-inset: 0px; --sidebar-w: 0px; --rs-w: 0px; }
+.nested-session-panel .layout,
+.nested-session-panel #pageChat,
+.nested-session-panel #chatMainColumn { margin: 0 !important; border-radius: 0 !important; width: 100% !important; min-width: 0 !important; }
+.nested-session-panel #chatScroll { mask-image: none !important; -webkit-mask-image: none !important; }
+.rs-nested-session-panel { position: absolute; padding: 0; overflow: hidden; }
+.rs-nested-session-panel.active { display: flex; flex-direction: column; }
+.nested-session-view { display: flex; width: 100%; height: 100%; flex: 1; min-height: 0; }
+.nested-panel-notice { position: absolute; inset: 0; display: grid; place-content: center; background: var(--bg); color: var(--text-secondary); }
+/* Keep the native guest sized for painting, but never composite its blank
+   startup surface over the theme-matched host while the conversation loads. */
+.rs-nested-session-panel { background: var(--bg); }
+/* Keep the speculative guest renderable without showing it or taking input. */
+.rs-nested-session-panel.warming:not(.active) { visibility: visible; opacity: 0; pointer-events: none; }
+.rs-nested-session-panel:not(.guest-painted) .nested-session-view { opacity: 0; pointer-events: none; }
+.nested-panel-notice { justify-items: center; gap: 8px; color: var(--text-dim); }
+.nested-panel-notice svg { width: 32px; height: 32px; }
+.nested-panel-notice[hidden] { display: none; }
+
+.nested-session-panel .composer-usage-wrap { display: flex !important; }
+.nested-session-panel .composer-usage { display: inline-flex !important; }
+.nested-session-panel .chat-main-column.empty .composer-stage { padding-bottom: 7px; }
+
+.nested-session-panel #welcomeMeadow svg { display: block; width: 48px; height: 48px; }
+.nested-session-panel #greeting { text-align: center; padding-inline: 12px; }

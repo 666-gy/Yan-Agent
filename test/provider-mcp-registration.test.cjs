@@ -27,6 +27,8 @@ function buildBuilders(providerBridgePort) {
     getBrowserAgentBridgePort: () => 0,
     sessionAgentBridgeToken: 'session-token',
     getSessionAgentBridgePort: () => 0,
+    scheduledTaskBridgeToken: 'schedule-token',
+    getScheduledTaskBridgePort: () => providerBridgePort ? 45679 : 0,
     providerBridgeToken: 'provider-token',
     getProviderBridgePort: () => providerBridgePort,
     continualHarnessPath: path.join(os.tmpdir(), 'yan-provider-registration', 'harness.json'),
@@ -80,6 +82,13 @@ test('getOpenCodeMcpServers exposes yan_provider alongside the other built-ins',
   assert.equal(provider.taskEnabled, true);
   assert.equal(provider.builtin, true);
   assert.ok(servers.some(server => server.id === 'yan_skills'));
+  const schedule = servers.find(server => server.id === 'yan_schedule');
+  assert.ok(schedule, 'yan_schedule is missing from the per-run MCP list');
+  assert.equal(schedule.taskEnabled, true);
+  assert.equal(schedule.builtin, true);
+  assert.deepEqual(schedule.args, [path.join(appRoot, 'lib', 'yan-schedule-mcp.js')]);
+  assert.equal(schedule.env.YAN_SCHEDULE_BRIDGE_PORT, '45679');
+  assert.equal(schedule.env.YAN_SCHEDULE_BRIDGE_TOKEN, 'schedule-token');
 
   // The kernel defers exactly these bundled entrypoints; yan_provider must be
   // among them or it would start at kernel boot instead of on demand.

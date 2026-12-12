@@ -44,8 +44,8 @@
   window.YanBrowserAnnotations={init(controller,{onAdd,notify=()=>{}}={}){
     const {panel,webview,root}=controller;
     const button=document.createElement('button');button.type='button';button.className='tool-panel-nav-btn browser-annotate-btn';button.dataset.browserAction='annotate';button.title='注释网页';button.setAttribute('aria-label','注释网页');button.setAttribute('aria-pressed','false');
-    button.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/><path d="M12 8v4"/><path d="M10 10h4"/></svg>';
-    const settingsWrap=root.querySelector('[data-browser-settings-wrap]');const actions=document.createElement('div');actions.className='browser-toolbar-actions';settingsWrap.before(actions);actions.append(button,settingsWrap);
+    button.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="cursor-window"><path d="M9 20H6C4.34315 20 3 18.6569 3 17V6C3 4.34315 4.34315 3 6 3H17C18.6569 3 20 4.34315 20 6V9M7 7H9M10.8295 11.4097L13.7772 20.6718C13.9071 21.0802 14.4723 21.1169 14.6542 20.7287L16.5751 16.6314C16.625 16.5252 16.7127 16.4414 16.8213 16.3963L20.7094 14.7824C21.1122 14.6153 21.0913 14.0396 20.6776 13.9017L11.4287 10.8211C11.0628 10.6992 10.7128 11.043 10.8295 11.4097Z"/></svg><span>批注</span>';
+    const nav=root.querySelector('.tool-panel-nav');const actions=document.createElement('div');actions.className='browser-toolbar-left';nav.before(actions);actions.append(nav,button);
     const layer=document.createElement('div');layer.className='browser-annotation-layer';layer.hidden=true;layer.tabIndex=-1;
     layer.innerHTML=`<div class="browser-annotation-box"></div><div class="browser-annotation-info" role="status"></div><form class="browser-annotation-editor" hidden>
       <div class="annotation-pill"><button type="button" data-note="settings" aria-label="注释参数设置" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h7m4 0h7M3 17h3m4 0h11"/><circle cx="12" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button><textarea rows="1" maxlength="4000" aria-label="网页注释内容" placeholder="添加评论..."></textarea><button class="annotation-confirm" type="submit" aria-label="加入对话" disabled><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 12 4 4 8-10"/></svg></button></div>
@@ -116,6 +116,6 @@
     });
     const observer=new ResizeObserver(resize);observer.observe(webview);
     const navigation=e=>{if(e.isMainFrame!==false)stop();};webview.addEventListener('did-start-navigation',navigation);
-    return {stop,dispose(){disposed=true;stop();observer.disconnect();webview.removeEventListener('did-start-navigation',navigation);layer.remove();actions.before(settingsWrap);actions.remove();}};
+    return {stop,dispose(){disposed=true;stop();observer.disconnect();webview.removeEventListener('did-start-navigation',navigation);layer.remove();actions.before(nav);actions.remove();}};
   }};
 })();

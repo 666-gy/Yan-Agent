@@ -2,7 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
-const names = ['skills', 'browser', 'session', 'harness', 'analysis', 'workspace', 'web', 'mcp', 'plugin', 'provider'];
+const names = ['skills', 'browser', 'session', 'schedule', 'harness', 'analysis', 'workspace', 'web', 'mcp', 'plugin', 'provider'];
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-mcp-catalog-'));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^YAN_|^ELECTRON_RUN_AS_NODE$/.test(key)));
 const catalogs = {};

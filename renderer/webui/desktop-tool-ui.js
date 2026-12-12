@@ -52,6 +52,7 @@ const TOOL_UI = {
   generate_image: { label: '生成图片', icon: 'image-plus' },
   generate_video: { label: '生成视频', icon: 'list-video' },
   create_handoff: { label: '创建工作区交接', icon: 'folder-arrow-left' },
+  new_session: { label: '开启新会话', icon: 'badge-terminal' },
   read_source_context: { label: '读取来源上下文', icon: 'folder-arrow-up' },
   change_workspace: { label: '切换工作区', icon: 'folder-arrow-left' },
   open_builtin_browser: { category: 'yan-browser' },

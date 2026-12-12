@@ -6,7 +6,7 @@ window.YanBackgroundBash = (() => {
   document.body.append(panel);
   const list = document.querySelector('#bashStatusDetails');
   const pill = document.querySelector('#bashPill');
-  const sessionId = () => String(window.yan?.nestedWindowSessionId || state.currentSession?.id || '');
+  const sessionId = () => String(window.yan?.nestedPanelSessionId || state.currentSession?.id || '');
   const visibleJobs = () => [...jobs.values()].filter(job => job.sessionId === sessionId() && job.background === true).reverse();
   function clock(ms) {
     const seconds = Math.max(0, Math.floor(ms / 1000));

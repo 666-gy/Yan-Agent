@@ -55,6 +55,7 @@ const menuMetrics = () => {
     });
     const page = await application.firstWindow();
     await page.waitForFunction(() => typeof newSession === 'function', null, { timeout: 60000 });
+    await page.waitForFunction(() => window.__YAN_TITLEBAR_READY__ === true, null, { timeout: 60000 });
     await page.waitForSelector('#titlebarFileMenuBtn');
     await page.locator('#yanStartupHello').waitFor({ state: 'detached', timeout: 20000 }).catch(async () => {
       await page.evaluate(() => {

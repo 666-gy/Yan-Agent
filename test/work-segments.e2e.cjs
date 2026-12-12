@@ -12,7 +12,7 @@ const { _electron: electron } = require('playwright');
     const page = await app.firstWindow();
     page.on('pageerror', error => console.error(error.message));
     await page.waitForFunction(() => window.__YAN_APP_READY__);
-    await page.evaluate(async () => {
+    await page.evaluate(async imagePaths => {
       if (!state.currentSession) await newSession();
       clearMessages();setEmptyState(false);
       const body=appendMessage('assistant','').querySelector('.msg-body');
@@ -227,7 +227,46 @@ const { _electron: electron } = require('playwright');
       YanWorkSegments.render(boundedActivity,boundedTimeline,'done','',true,'standard',fullTimeline);
       check(!boundedBody.querySelector('.agent-work-history'),'Collapsing releases details');
 
-    });
+      const normalReadRow=buildToolStepElement('read',{filePath:'C:/work/a.js'},'ok',true,'done');
+      normalReadRow.open=true; renderToolStepDetails(normalReadRow);
+      check(normalReadRow.querySelector('.tool-result-panel'),'Ordinary read keeps its result panel');
+      clearMessages();
+      const imageHost=appendMessage('assistant','').querySelector('.msg-body');
+      const calls=imagePaths.flatMap((file,index)=>[
+        {type:'tool_call',name:index?'yan_media_read_image':'read',callId:'im'+index,args:index?{path:file}:{filePath:file}},
+        {type:'tool_result',callId:'im'+index,ok:true,output:'ok'}]);
+      const imageRun={status:'working',timeline:calls.slice(0,2),todos:[]};
+      renderAgentRunBody(imageHost,imageRun);
+      const liveImage=imageHost.querySelector('.image-read-row');
+      liveImage.querySelector('summary').click();
+      check(liveImage.open && liveImage.querySelector('img'),'First live read opens inline in one click');
+      imageRun.timeline=[{type:'text',stage:'work',content:'检查这组三张图片。'},...calls];
+      imageRun.uiTimelineRevision=1;renderAgentRunBody(imageHost,imageRun);
+      const batch=imageHost.querySelector('.agent-work-batch'), summary=batch.querySelector('summary');
+      const thumbs=[...summary.querySelectorAll('img')];
+      check(thumbs.length===imagePaths.length && !summary.textContent.includes('图像'),'Summary contains images, not labels');
+      await Promise.all(thumbs.map(img=>img.decode()));
+      check(thumbs.every((img,i)=>img.naturalWidth>0 && img.src===attachmentImageSrc(imagePaths[i])),'Decoded images in read order');
+      const line=summary.querySelector('.work-summary-line');
+      summary.style.width='200px';
+      check(line.scrollWidth>line.clientWidth && getComputedStyle(summary).maskImage.includes('linear-gradient'),'Thumbnails remain on one masked line');
+      summary.style.removeProperty('width');
+      thumbs[1].click();
+      check(!batch.open && document.querySelector('.image-overlay').open,'Image click does not toggle work history');
+      window.yanImageOverlay.close();
+      summary.click();await new Promise(resolve=>setTimeout(resolve,30));
+      for (const row of imageHost.querySelectorAll('.image-read-row')) {
+        row.querySelector('summary').click();
+        const img=row.querySelector('.read-image-strip img'); await img.decode();
+        check(row.open && img.getBoundingClientRect().width===112 && !row.querySelector('.tool-result-panel,.image-read-hint'),'Single click shows attachment-sized photo only');
+        row.querySelector('summary').click(); check(!row.open,'Second click collapses');
+      }
+      const openImage=imageHost.querySelector('.image-read-row');openImage.querySelector('summary').click();
+      renderAgentRunBody(imageHost,imageRun);
+      check(openImage.open && summary.querySelector('img')===thumbs[0],'Streaming preserves open state and thumbnails');
+      imageHost.scrollIntoView({block:'center'});
+    }, ['wallpapers/thumbs/night-sky.jpg','wallpapers/thumbs/rainy-architecture.jpg','plugin-demo-night-sky.webp'].map(p=>path.resolve(__dirname,'../renderer/assets',p)));
+    if (process.env.YAN_WORK_IMAGE_SCREENSHOT) await page.locator('.msg-body').filter({has:page.locator('.image-read-row[open]')}).last().screenshot({path:process.env.YAN_WORK_IMAGE_SCREENSHOT});
     console.log('Single work row, control/MCP statistics and animation removal passed');
   } finally { await app?.close(); fs.rmSync(profile,{recursive:true,force:true}); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

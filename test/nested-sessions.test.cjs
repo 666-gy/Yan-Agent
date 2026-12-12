@@ -44,14 +44,30 @@ test('four independent persistent children, idempotent dispatch, bounded depth a
   const f = await fixture(t), first = await f.dispatch(4);
   await until(() => f.calls.length === 4);
   assert.equal(new Set(f.calls.map(c => c.session.workspace)).size, 4);
-  assert.equal(f.opened.length, 4);
+  assert.equal(f.opened.length, 0);
   const again = await f.dispatch(4); assert.deepEqual(again.created, first.created); assert.equal(f.records.size, 5);
   await assert.rejects(f.service.dispatch('parent', { request_key: 'fifth', tasks: [{ title: '5', prompt: '5' }] }), /四/);
   await assert.rejects(f.service.dispatch(first.created[0], { request_key: 'grandchild', tasks: [{ title: 'g', prompt: 'g' }] }), /不能/);
   await assert.rejects(f.service.send(first.created[0], first.created[1], 'cross window', 'cross'), /无权/);
 });
+test('preparation is journaled but not published as a navigable child', async t => {
+  const snapshots = [];
+  const f = await fixture(t, { changed: ({ id }) => snapshots.push(f.service.navigation(id)) });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const prepare = f.options.workspaces.prepare;
+  f.options.workspaces.prepare = async (...args) => { await pending; return prepare(...args); };
+  const dispatch = f.service.dispatch('parent', { request_key: 'slow', tasks: [{ title: 'Preparing', prompt: 'Prepare' }] });
+  try {
+    await until(() => snapshots.some(s => s.parentId === 'parent'));
+    assert.deepEqual(f.service.navigation('parent').activity, []);
+    assert.deepEqual(f.service.navigation('parent').children, []);
+    assert.equal((await f.service.inspect('parent')).children[0].jobs[0].status, 'preparing');
+  } finally { release(); await dispatch; }
+});
 test('dispatched children wait for the user to confirm a model before running', async t => {
-  const f = await fixture(t);
+  const notices = [];
+  const f = await fixture(t, { changed: ({ id }) => notices.push(f.service.navigation(id)) });
   const result = await f.service.dispatch('parent', { request_key: 'gate', tasks: [{ title: 'Gate', prompt: 'Original task' }] });
   const id = result.created[0];
   await delay(30);
@@ -59,7 +75,11 @@ test('dispatched children wait for the user to confirm a model before running', 
   const view = await f.service.inspect('parent');
   const child = view.children.find(c => c.id === id);
   assert.equal(child.jobs[0].status, 'draft');
+  const expected = { parentId: 'parent', children: [{ id, title: 'Gate' }], recent: [] };
+  assert.ok(notices.some(n => n.parentId === 'parent' && n.children.some(c => c.id === id)), 'dispatch notifies before user confirmation');
+  assert.deepEqual((({ activity, ...nav }) => nav)(f.service.navigation('parent')), expected);
   assert.equal(child.jobs[0].prompt, 'Original task');
+  assert.equal(f.service.navigation('parent').activity[0].jobs[0].status, 'draft');
   assert.equal(f.records.get(id).messages.length, 0, 'no user message before confirmation');
   await assert.rejects(f.service.send('parent', id, 'too early', 'early'), /尚未确认启动/);
   const modelSelection = { providerId: 'p', supplierId: 's', modelId: 'm', modelType: 'text', name: 'M' };
@@ -67,6 +87,16 @@ test('dispatched children wait for the user to confirm a model before running', 
   assert.equal(started.ok, true);
   await until(() => f.calls.length === 1);
   assert.equal(f.calls[0].job.prompt, 'Edited task');
+  const running = f.service.navigation('parent').activity[0].jobs[0];
+  assert.equal(running.status, 'running');
+  assert.equal(running.hasUpdate, false);
+  f.service.observe(id, child.jobs[0].runId, { type: 'message.part.delta', data: { partID: 'text', field: 'text', delta: '进度' } });
+  assert.equal(f.service.navigation('parent').activity[0].jobs[0].hasUpdate, true);
+  assert.deepEqual((({ activity, ...nav }) => nav)(f.service.navigation('parent')), expected);
+  f.finish(0);
+  await until(() => f.service.navigation('parent').children.length === 0);
+  assert.deepEqual(f.service.navigation('parent').recent, [{ id, title: 'Gate', status: 'done' }], 'finished child stays viewable until the parent consumes the report');
+  assert.equal(f.service.navigation('parent').activity[0].jobs[0].status, 'done');
   assert.equal(f.calls[0].session.modelSelection.modelId, 'm');
   assert.equal(f.records.get(id).messages[0].content, 'Edited task');
 });
@@ -91,6 +121,25 @@ test('user stop disarms parent wake; child messages queue exactly once', async t
   assert.equal(f.calls[1].session.id, id); f.finish(1); await delay(60);
   assert.equal(f.calls.length, 2);
 });
+test('parent wake retries a busy admission when the competing turn settled before requeue', async t => {
+  const f = await fixture(t);
+  await f.dispatch(1);
+  await until(() => f.calls.length === 1);
+  await f.service.suspend('parent');
+  f.finish(0);
+  await until(() => f.calls.length === 2);
+  const wake = f.calls[1].job.runId;
+  f.busy.add('parent');
+  await f.service.pump();
+  f.busy.delete('parent');
+  await f.service.pump();
+  f.finish(1, { status: 'busy' });
+  await until(() => f.calls.length === 3);
+  assert.equal(f.calls[2].job.runId, wake);
+  f.finish(2);
+  await until(() => !f.service.isPending('parent'));
+  assert.equal(f.records.get('parent').messages.filter(m => m.nestedSource === 'child_report').length, 1);
+});
 test('disabled/non-Git dispatch rejects; tree style never opens windows', async t => {
   const f = await fixture(t); f.settings.enabled = false; await assert.rejects(f.dispatch(1), /启用/);
   f.settings.enabled = true; f.options.workspaces.repository = () => false; await assert.rejects(f.dispatch(1), /Git/);
@@ -110,22 +159,17 @@ test('background completions remain journaled, deduplicated turns in the same pa
   await f.service.background(id, 'child background result', 'bash:two');
   await until(() => f.calls.length === 3); assert.equal(f.calls[2].session.id, id);
 });
-test('one through four windows tile within the selected monitor without overlap', () => {
-  const { tileBounds } = require('../lib/main/nested-sessions');
-  const area = { x: -1920, y: 40, width: 1920, height: 1040 };
-  for (let count = 1; count <= 4; count++) {
-    const bounds = tileBounds(area, count); assert.equal(bounds.length, count);
-    for (const a of bounds) {
-      assert.ok(a.x >= area.x && a.y >= area.y && a.x + a.width <= area.x + area.width && a.y + a.height <= area.y + area.height);
-      for (const b of bounds) if (a !== b) assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-    }
+test('legacy presentation preferences always normalize to panel', () => {
+  const { normalize } = require('../lib/nested-sessions/preferences');
+  for (const style of ['tree', 'grid', 'panel', undefined]) {
+    assert.deepEqual(normalize({ enabled: true, style }), { enabled: true, style: 'panel' });
   }
 });
 test('partial workspace preparation failure retains successful work and a stable retry receipt', async t => {
   const f = await fixture(t); let count = 0;
   f.options.workspaces.prepare = async (root, id) => { if (++count === 2) throw Error('disk unavailable'); return { childDirectory: root + '/' + id }; };
-  const first = await f.dispatch(3); assert.match(first.error, /disk/); assert.equal(first.created.length, 1);
-  await until(() => f.calls.length === 1); assert.equal(f.opened.length, 1);
+  const first = await f.dispatch(3); assert.match(first.error, /disk/); assert.equal(first.created.length, 1); assert.deepEqual(f.service.navigation('parent').activity.map(c => c.id), first.created);
+  await until(() => f.calls.length === 1); assert.equal(f.opened.length, 0);
   const again = await f.dispatch(3); assert.deepEqual(again.created, first.created); assert.equal(count, 2);
 });
 test('restart marks uncertain jobs interrupted and never replays them or wakes the parent', async t => {
@@ -206,14 +250,14 @@ test('restart-interrupted results are recovered from their worktree on integrate
   const applied = await recovered.integrate('parent', id, job.id);
   assert.equal(applied.ok, true); assert.equal(applied.interrupted, true);
 });
-test('child windows read neutral values instead of rejecting main-only channels', async t => {
+test('child panels read neutral values instead of rejecting main-only channels', async t => {
   const sessionWindows = require('../lib/main/windows/session-windows');
   const handlers = new Map(), ipcMain = { handle: (name, fn) => handlers.set(name, fn) };
   const { registerExternalAgents } = require('../lib/main/external-agents');
   let listed = 0;
   registerExternalAgents({ ipcMain, dialog: {}, getMainWindow: () => null, service: { list: () => { listed++; return [{ id: 'job' }]; } } });
-  const win = { webContents: { id: 771, mainFrame: {} }, once() {}, isDestroyed: () => false };
-  sessionWindows.bind('child_window', win);
+  const win = { webContents: { id: 771, mainFrame: {}, once() {}, isDestroyed: () => false }, isDestroyed: () => false };
+  sessionWindows.bind('child_window', win.webContents, win);
   const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
   assert.deepEqual(await handlers.get('external-agents:list')(event), []);
   assert.equal(listed, 0);

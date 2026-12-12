@@ -1,43 +1,38 @@
 'use strict';
-// Feedback follows the real system pointer; no second cursor or idle animation.
-const canvas = document.getElementById('pointer-feedback');
-const ctx = canvas.getContext('2d');
+// Movement is supplied by the system cursor. Click feedback uses small composited
+// layers so an idle pointer never requires a full desktop canvas repaint.
+const feedback = document.getElementById('pointer-feedback');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-let last, points = [], clicks = [], frame;
-function resize() {
-  canvas.width = innerWidth * devicePixelRatio;
-  canvas.height = innerHeight * devicePixelRatio;
-  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+const active = new Set();
+const lifetime = 480;
+function clearFeedback() {
+  for (const remove of active) remove();
 }
-addEventListener('resize', resize); resize();
 window.controlPointerFeedback = event => {
-  const now = performance.now();
-  if (event.type === 'click') clicks.push({ ...event, time: now });
-  if (event.type === 'move' && last && !reducedMotion.matches
-    && Math.hypot(event.x - last.x, event.y - last.y) > 1) {
-    points.push({ x: last.x, y: last.y, toX: event.x, toY: event.y, time: now });
-  }
-  last = event;
-  if (!frame && (points.length || clicks.length)) frame = requestAnimationFrame(draw);
+  if (event?.type !== 'click' || !Number.isFinite(event.x) || !Number.isFinite(event.y) || document.hidden) return;
+  const age = Number.isFinite(event.time) ? Math.max(0, Date.now() - event.time) : 0;
+  if (age >= lifetime || event.x < 0 || event.y < 0 || event.x >= innerWidth || event.y >= innerHeight) return;
+  while (active.size >= 8) active.values().next().value();
+  const ring = document.createElement('div');
+  ring.className = 'pointer-click';
+  ring.style.left = `${event.x - 16}px`;
+  ring.style.top = `${event.y - 16}px`;
+  feedback.append(ring);
+  const animation = ring.animate([
+    { opacity: .8, transform: reducedMotion.matches ? 'scale(1)' : 'scale(.5)' },
+    { opacity: 0, transform: reducedMotion.matches ? 'scale(1)' : 'scale(2)' }
+  ], { duration: lifetime, fill: 'forwards', easing: 'ease-out' });
+  animation.currentTime = age;
+  let timer;
+  const remove = () => {
+    clearTimeout(timer);
+    active.delete(remove);
+    ring.remove();
+    animation.cancel();
+  };
+  active.add(remove);
+  animation.onfinish = remove;
+  timer = setTimeout(remove, lifetime - age + 50);
 };
-function draw(now) {
-  frame = null;
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
-  points = points.filter(p => now - p.time < 180);
-  clicks = clicks.filter(p => now - p.time < 480);
-  ctx.lineCap = 'round';
-  for (const p of points) {
-    ctx.globalAlpha = (1 - (now - p.time) / 180) * .45;
-    ctx.strokeStyle = '#58bfff'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.toX, p.toY); ctx.stroke();
-  }
-  for (const p of clicks) {
-    const progress = (now - p.time) / 480;
-    ctx.globalAlpha = 1 - progress;
-    ctx.strokeStyle = '#75d2ff'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(p.x, p.y, reducedMotion.matches ? 14 : 8 + progress * 25, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#39adff'; ctx.globalAlpha *= .25; ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  if (points.length || clicks.length) frame = requestAnimationFrame(draw);
-}
+addEventListener('pagehide', clearFeedback);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearFeedback(); });

@@ -81,7 +81,7 @@ test('renderer forwards scheduled markers and excludes only synthetic creation h
     attachOpenCodeRunEventListeners: (_ctx, callback) => { complete = callback; return () => {}; },
     openCodeResultToAgentRun: result => result,
     normalizeSkillCalls: calls => calls, extractMediaAssetsFromAgentRun: () => [],
-    rejectStartedOpenCodeRunIfAborted: async () => {}, syncSessionOpenCodeIdAfterRun: () => {}
+    syncSessionOpenCodeIdAfterRun: () => {}
   });
   vm.runInContext(source.slice(start, end), scope);
   const priorRun = { role: 'assistant', content: '上次提醒' };

@@ -20,7 +20,7 @@ folders.forEach(folder => fs.mkdirSync(folder));
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.waitForFunction(() => window.__YAN_APP_READY__ && !!state.currentSession);
-    const open = () => page.locator('#taskBarFolder').click();
+    const open = () => page.locator('#composerWorkspaceButton').click();
     const recent = page.locator('#workspaceChoiceRecent button');
     const search = page.locator('#workspaceChoiceSearch');
     await open();
@@ -61,7 +61,7 @@ folders.forEach(folder => fs.mkdirSync(folder));
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('#workspaceChoiceMenu').isVisible(), true, 'Tab navigates within the panel');
     await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'taskBarFolder');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'composerWorkspaceButton');
     await open();
     await page.locator('#composerInput').click();
     assert.equal(await page.locator('#workspaceChoiceMenu').isVisible(), false);
@@ -86,7 +86,7 @@ folders.forEach(folder => fs.mkdirSync(folder));
       await open();
       const metrics = await page.locator('#workspaceChoiceMenu').evaluate(el => {
         const rect = el.getBoundingClientRect();
-        const button = document.getElementById('taskBarFolder').getBoundingClientRect();
+        const button = document.getElementById('composerWorkspaceButton').getBoundingClientRect();
         return { radius: getComputedStyle(el).borderTopLeftRadius, width: rect.width,
           inside: rect.top >= 0 && rect.right <= innerWidth, gap: button.top - rect.bottom };
       });

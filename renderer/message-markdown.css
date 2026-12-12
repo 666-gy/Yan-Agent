@@ -1,5 +1,31 @@
 .msg-body p { margin: 0 0 10px; }
 .msg-body p:last-child { margin-bottom: 0; }
+.preview-playback { box-sizing:border-box; width:min(100%,640px); margin:12px 0 0; border:1px solid var(--border); border-radius:14px; overflow:hidden; background:var(--bg-elev); }
+.playback-header { display:flex; align-items:center; gap:8px; height:45px; padding:0 12px 0 14px; color:var(--text); }
+.playback-header>svg { width:17px;height:17px;flex:none; }
+.playback-name { font-size:14px;line-height:1.4;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.preview-playback button { border:0; padding:0; cursor:pointer; }
+.playback-explorer { display:grid;place-items:center;flex:none;margin-left:auto;width:32px;height:32px;border-radius:50%;background:transparent; }
+.playback-explorer:hover { background:var(--bg-hover); }
+.playback-explorer img { width:20px;height:20px;object-fit:contain; }
+.playback-actions { display:flex;align-items:center;flex:none;margin-left:auto;border:1px solid var(--border);border-radius:999px;background:var(--bg-elev2);overflow:hidden; }
+.playback-action { display:grid;place-items:center;flex:none;width:34px;height:26px;border-radius:0;background:transparent;color:var(--text-dim); }
+.playback-action + .playback-action { border-left:1px solid var(--border); }
+.playback-action:hover { background:var(--bg-hover);color:var(--text); }
+.playback-action svg { width:16px;height:16px; }
+.playback-action img { width:18px;height:18px;object-fit:contain; }
+.playback-cover { position:relative;display:grid;place-items:center;width:100%;aspect-ratio:2.38;overflow:hidden;background:var(--bg-elev2);color:white; }
+.playback-cover>img { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center; }
+/* Only a cropped page needs the hint that it continues below. */
+.playback-cover.cropped::after { content:'';position:absolute;left:0;right:0;bottom:0;height:38px;z-index:1;background:linear-gradient(transparent,var(--bg-elev)); }
+.playback-cover::before { content:'';position:absolute;inset:0;z-index:1;background:#0f181e4d; }
+.playback-cover:hover::before { background:#0f181e3a; }
+.playback-play { z-index:2;display:grid;place-items:center;width:52px;height:52px;box-sizing:border-box;border-radius:50%;border:1px solid #fffc;background:#202a29a6;color:white;box-shadow:0 3px 12px #0003; }
+.playback-play svg { width:21px;height:21px;transform:translateX(1px); }
+.preview-playback button:focus-visible { outline:2px solid var(--accent-text);outline-offset:-3px; }
+.preview-playback button:disabled { opacity:.65;cursor:wait; }
+.preview-playback [role=status]:not(:empty) { display:block;padding:6px 14px;color:var(--text-dim);overflow-wrap:anywhere; }
+.preview-playback [role=status]:empty { display:none; }
 .msg-body a {
   color: var(--accent-text);
   text-decoration: underline;
@@ -58,11 +84,33 @@
   width: 100%;
   min-width: 0;
   margin: 12px 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft, var(--rule, #dedede));
+  border-radius: 20px;
+  background: var(--bg-elev, var(--surface, #f5f5f5));
+  color: var(--text, var(--ink, #252525));
 }
+.md-code-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 18px 0 22px; }
+.md-code-block .md-code-kind { position: static; display: inline-flex; align-items: center; gap: 12px; font: 600 13px/1.4 var(--font-sans, system-ui, sans-serif); color: inherit; }
+.md-code-symbol { font: 600 15px/1 var(--font-mono, monospace); color: var(--text-dim, var(--muted, #777)); }
+.md-code-block code span { color: var(--code-light); }
+[data-theme="dark"] .md-code-block code span { color: var(--code-dark); }
 .msg-body .md-code-block pre {
   margin: 0;
-  padding-top: 44px;
+  padding: 15px 22px 22px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
 }
+.msg-body .md-code-block pre code { font-size: 13px; line-height: 1.75; color: inherit; tab-size: 2; white-space: pre; }
+/* Keep the button in flow inside the header while still making it the
+   containing block for its enlarged ::before hit area. A static button let
+   that pseudo-element resolve against the whole .md-code-block, so every
+   click and horizontal drag over the code was treated as a copy press. */
+.md-code-block .md-code-copy { position: relative; top: auto; right: auto; flex: 0 0 auto; width: 32px; height: 32px; border: 1px solid transparent; border-radius: 50%; background: transparent; color: var(--text-dim, var(--muted, #777)); }
+.md-code-block .md-code-copy:is(:hover, :focus-visible) { border-color: var(--border, var(--rule, #ccc)); background: var(--bg-hover, var(--hover, #e8e8e8)); color: var(--text, var(--ink, #252525)); }
+.md-code-block .md-code-copy:active { background: var(--bg-active, #ddd); color: var(--text, var(--ink, #252525)); }
 .md-code-copy {
   appearance: none;
   position: absolute;

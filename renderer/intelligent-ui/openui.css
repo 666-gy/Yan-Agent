@@ -1,11 +1,19 @@
 @import "@openuidev/react-ui/layered/styles/index.css";
-.yan-ui-program{container-type:inline-size;width:100%;min-width:0;font:14px/1.55 system-ui,sans-serif;color:var(--ui-text)}
+/* Radix's scroll lock replaces body padding with margin compensation. Keep the
+   sandbox gutter on the program so opening Select does not resize the iframe
+   and trigger Radix's close-on-window-resize handler. */
+body.yan-openui-body{padding:0}
+.yan-ui-program{container-type:inline-size;width:100%;min-width:0;padding:4px;font:14px/1.55 system-ui,sans-serif;color:var(--ui-text)}
 .yan-ui-program>*{min-width:0;max-width:100%}
 .yan-ui-program [class*="openui-stack"]{min-width:0}
 .yan-ui-program [class*="openui-card"]{min-width:0}
 .yan-ui-program button{min-height:36px}
 .yan-ui-program :focus-visible{outline:2px solid var(--ui-accent);outline-offset:3px}
 .yan-ui-save{font-size:12px;color:var(--ui-muted);margin:8px 0 0}
+/* Portals cannot extend beyond the sandbox viewport. Let long option lists
+   scroll inside the space Popper measured instead of clipping their options. */
+.openui-select-content{max-height:var(--radix-select-content-available-height)}
+.openui-select-viewport{min-height:0}
 .yan-ui-map{min-width:0;width:100%}.yan-ui-map-canvas{--yan-map-height:280px;border-radius:12px;overflow:hidden}
 .yan-ui-map nav{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .yan-ui-place{display:flex;align-items:center;gap:12px}.yan-ui-place>div{flex:1;min-width:0}

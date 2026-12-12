@@ -42,10 +42,10 @@ test('sleep protects edits, media, downloads, Agent and attached debuggers; resu
     toDataURL: () => 'data:image/png;base64,test'
   });
   contents.capturePage = async (_rect, options) => {
-    assert.deepEqual(options, { stayHidden: true, stayAwake: true });
+    assert.deepEqual(options, { stayHidden: false, stayAwake: true });
     return new Promise(resolve => { finishCapture = resolve; });
   };
-  const pending = capture(); await Promise.resolve();
+  const pending = capture(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.capturing, true);
   await assert.rejects(capture(), /SCREENSHOT_BUSY/);
   finishCapture(frameImage(2560, 1440));
@@ -70,7 +70,20 @@ test('sleep protects edits, media, downloads, Agent and attached debuggers; resu
   contents.capturePage = async () => { throw new Error('capture failed'); };
   await assert.rejects(capture(), /capture failed/);
   assert.equal(state.capturing, false);
+  contents.capturePage = async () => {
+    contents.emit('did-start-navigation', {}, 'https://changed.test', false, true);
+    return frameImage(2560, 1440);
+  };
+  await assert.rejects(capture(), /SCREENSHOT_PAGE_CHANGED/, 'never return a frame from a previous document');
   await assert.rejects(handlers.get('browser:capture-page')({ sender: {} }, 1), /无权/);
+  const collaboration = request => handlers.get('browser:collaboration')(event, 1, request);
+  assert.equal(collaboration({}).revision, 0);
+  listeners.get('browser:tab-user-scroll')({ sender: { isDestroyed: () => false, getType: () => 'window' } });
+  assert.equal(collaboration({}).revision, 0, 'foreign guests cannot impersonate user activity');
+  listeners.get('browser:tab-user-scroll')({ sender: contents });
+  assert.equal(collaboration({}).revision, 1);
+  assert.equal(collaboration({ action: 'check', revision: 0 }).code, 'BROWSER_USER_ACTIVE');
+  assert.throws(() => handlers.get('browser:collaboration')({ sender: {} }, 1, { action: 'evaluate', expression: '1' }), /无权/);
   listeners.get('browser:tab-edited')({ sender: contents }); assert.equal(state.edited, true);
   contents.emit('did-start-navigation', {}, 'https://test', false, true); assert.equal(state.edited, false);
   await assert.rejects(handlers.get('browser:tab-activity')({ sender: {} }, { id: 1 }), /无权/);

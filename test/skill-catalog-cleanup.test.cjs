@@ -16,7 +16,7 @@ test('Serena and Office are installable plugins; legacy MCP entries are absent',
  assert.equal(store.manifest(store.get('office')).skills[0].name,'Office');
  assert.equal(store.manifest(store.get('serena')).mcpServers[0].id,'serena');
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
- const builders=Object.fromEntries(['Media','Skills','Browser','Web','Session','Harness','Analysis','Workspace','Mcp','Plugin'].map(name=>['buildYan'+name+'McpServer',()=>null]));builders.buildYanMcpServer=()=>null;
+ const builders=Object.fromEntries(['Media','Skills','Browser','Web','Session','Schedule','Harness','Analysis','Workspace','Mcp','Plugin','Provider'].map(name=>['buildYan'+name+'McpServer',()=>null]));builders.buildYanMcpServer=()=>null;
  const runtime=createMcpRuntimeConfig({dataDir:root,appRoot:root,providerConfig:{getChildReadableAppRoot:()=>root},mcpServerBuilders:builders});
  assert.ok(!runtime.getOpenCodeMcpServers({mcpServers:[{id:'mcp_default_serena',runtime:'serena',enabled:true}]},{workspace:root}).some(s=>s?.id==='mcp_default_serena'||s?.id==='yan_media'));
 });

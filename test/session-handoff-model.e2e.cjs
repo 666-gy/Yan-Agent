@@ -134,6 +134,24 @@ async function submitAuthorizedNavigation(page, prompt, promiseKey) {
       && !state.activeRuns.has(sourceId)
     ), sourceSessionId, { timeout: 30_000 });
     const targetSessionId = await page.evaluate(() => state.currentSession.id);
+    // The handoff task opens with one host-authored notice and confirms
+    // continuation in a single automatic turn; wait for that turn to settle.
+    await page.waitForFunction(() => {
+      const current = state.currentSession;
+      return current
+        && !state.activeRuns.has(current.id)
+        && (current.messages || []).some(message => message.role === 'assistant');
+    }, null, { timeout: timeoutMs });
+    const handoffOpening = await page.evaluate(() => ({
+      origin: state.currentSession?.messages?.[0]?.handoffOrigin || null,
+      label: document.querySelector('.handoff-origin-label')?.textContent || '',
+      firstRole: state.currentSession?.messages?.[0]?.role || '',
+      assistantCount: (state.currentSession?.messages || []).filter(message => message.role === 'assistant').length
+    }));
+    assert.equal(handoffOpening.firstRole, 'user');
+    assert.equal(handoffOpening.origin?.from, 'Yan');
+    assert.match(handoffOpening.label, /由 Yan 从另一个聊天发送/);
+    assert.equal(handoffOpening.assistantCount, 1, 'The handoff task did not run exactly one automatic confirmation turn.');
 
     await page.evaluate(() => {
       window.__yanContextSubmission = submitMessage('来源任务里约定的验收暗号是什么？只回答暗号。', [], []);
@@ -158,8 +176,9 @@ async function submitAuthorizedNavigation(page, prompt, promiseKey) {
     assert.notEqual(targetSession.openCodeSessionId, sourceSession.openCodeSessionId);
 
     const sourceTimeline = sourceSession.messages.flatMap(message => message.agentRun?.timeline || []);
+    const handoffToolNames = ['yan_session_create_handoff', 'yan_session_new_session'];
     const handoffTool = sourceTimeline.find(item => (
-      item.type === 'tool_call' && String(item.name || '') === 'yan_session_create_handoff'
+      item.type === 'tool_call' && handoffToolNames.includes(String(item.name || ''))
     ));
     const handoffResult = sourceTimeline.find(item => (
       item.type === 'tool_result' && item.callId === handoffTool?.callId

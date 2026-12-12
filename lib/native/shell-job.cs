@@ -2,6 +2,8 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.IO;
+using System.IO.Pipes;
 class ShellJob {
   [StructLayout(LayoutKind.Sequential)] struct SI { public int cb; public IntPtr reserved, desktop, title; public int x,y,xs,ys,xc,yc,fill,flags; public short show,reserved2; public IntPtr reserved3,stdin,stdout,stderr; }
   [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr process,thread; public uint pid,tid; }
@@ -24,8 +26,16 @@ class ShellJob {
   [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job,uint code);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
+  static string ReadField(BinaryReader reader) {
+    int size = reader.ReadInt32();
+    if(size < 0 || size > 1048576) throw new InvalidDataException("Invalid launch field");
+    var bytes = reader.ReadBytes(size);
+    if(bytes.Length != size) throw new EndOfStreamException();
+    return Encoding.UTF8.GetString(bytes);
+  }
   static int Main(string[] args) {
-    IntPtr job=IntPtr.Zero, input=IntPtr.Zero; PI pi=new PI();
+    IntPtr job=IntPtr.Zero, input=IntPtr.Zero, environment=IntPtr.Zero; PI pi=new PI();
+    NamedPipeClientStream pipe=null;
     try {
       if(args.Length==2 && args[0]=="--process-start") {
         try { Console.Write(System.Diagnostics.Process.GetProcessById(int.Parse(args[1])).StartTime.ToUniversalTime().Ticks); return 0; }
@@ -38,23 +48,38 @@ class ShellJob {
         if(!QueryInformationJobObject(job,1,ref accounting,(uint)Marshal.SizeOf(accounting),IntPtr.Zero)) return 2;
         return accounting.active==0 ? 0 : 1;
       }
-      if(args.Length<2 || args.Length>3) throw new Exception("Expected executable, encoded command line and optional ownership name");
-      job=CreateJobObject(IntPtr.Zero,args.Length==3 ? args[2] : null);
+      string file, line, name;
+      if(args.Length==2 && args[0]=="-c") {
+        // OC launches this supervisor as its configured shell. The owning desktop
+        // supplies argv and environment once and keeps the pipe open until cancel.
+        Guid nonce;
+        if(!Guid.TryParseExact(args[1],"D",out nonce)) throw new InvalidDataException("Invalid launch id");
+        pipe=new NamedPipeClientStream(".","yan-oc-shell-"+nonce,PipeDirection.InOut);
+        pipe.Connect(5000);
+        var reader=new BinaryReader(pipe,Encoding.UTF8,true);
+        file=ReadField(reader); line=ReadField(reader); name=ReadField(reader);
+        environment=Marshal.StringToHGlobalUni(ReadField(reader));
+      } else {
+        if(args.Length<2 || args.Length>3) throw new Exception("Expected executable, encoded command line and optional ownership name");
+        file=args[0]; line=Encoding.UTF8.GetString(Convert.FromBase64String(args[1])); name=args.Length==3 ? args[2] : null;
+      }
+      job=CreateJobObject(IntPtr.Zero,name);
       var limits=new Extended(); limits.basic.flags=0x2000; // KILL_ON_JOB_CLOSE
       if(job==IntPtr.Zero || !SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(limits))) throw new System.ComponentModel.Win32Exception();
       var sa=new SA(); sa.length=Marshal.SizeOf(sa); sa.inherit=1;
       input=CreateFile("NUL",0x80000000,3,ref sa,3,0,IntPtr.Zero);
       if(input==new IntPtr(-1)) throw new System.ComponentModel.Win32Exception();
       var si=new SI(); si.cb=Marshal.SizeOf(si); si.flags=0x100; si.stdin=input; si.stdout=GetStdHandle(-11); si.stderr=GetStdHandle(-12);
-      var cmd=new StringBuilder(Encoding.UTF8.GetString(Convert.FromBase64String(args[1])));
-      if(!CreateProcess(args[0],cmd,IntPtr.Zero,IntPtr.Zero,true,0x08000004,IntPtr.Zero,null,ref si,out pi)) throw new System.ComponentModel.Win32Exception();
+      var cmd=new StringBuilder(line);
+      if(!CreateProcess(file,cmd,IntPtr.Zero,IntPtr.Zero,true,0x08000404,environment,null,ref si,out pi)) throw new System.ComponentModel.Win32Exception();
       if(!AssignProcessToJobObject(job,pi.process)) { TerminateProcess(pi.process,1); throw new System.ComponentModel.Win32Exception(); }
       var ownedJob=job;
-      var watcher=new Thread(()=>{ try { while(Console.OpenStandardInput().ReadByte()!=-1) {} TerminateJobObject(ownedJob,1); } catch {} });
+      var control=(Stream)pipe ?? Console.OpenStandardInput();
+      var watcher=new Thread(()=>{ try { if(pipe!=null)control.ReadByte(); else while(control.ReadByte()!=-1) {} } catch {} finally { TerminateJobObject(ownedJob,1); } });
       watcher.IsBackground=true; watcher.Start();
       ResumeThread(pi.thread); WaitForSingleObject(pi.process,0xffffffff);
       uint code; GetExitCodeProcess(pi.process,out code); return unchecked((int)code);
     } catch(Exception e) { Console.Error.WriteLine("Yan shell supervision: "+e.Message); return 1; }
-    finally { if(job!=IntPtr.Zero)CloseHandle(job); if(input!=IntPtr.Zero && input!=new IntPtr(-1))CloseHandle(input); if(pi.thread!=IntPtr.Zero)CloseHandle(pi.thread); if(pi.process!=IntPtr.Zero)CloseHandle(pi.process); }
+    finally { if(job!=IntPtr.Zero)CloseHandle(job); if(input!=IntPtr.Zero && input!=new IntPtr(-1))CloseHandle(input); if(pi.thread!=IntPtr.Zero)CloseHandle(pi.thread); if(pi.process!=IntPtr.Zero)CloseHandle(pi.process); if(environment!=IntPtr.Zero)Marshal.FreeHGlobal(environment); if(pipe!=null)pipe.Dispose(); }
   }
 }

@@ -25,9 +25,7 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
     });
     const page = await application.firstWindow();
     await page.waitForFunction(() => typeof setLeftSidebarOpen === 'function' && typeof setRightSidebarOpen === 'function', null, { timeout: 60000 });
-    await page.locator('#yanStartupHello').waitFor({ state: 'attached', timeout: 10000 }).catch(() => {});
-    await page.evaluate(() => window.YanStartupHello?.skip());
-    await page.locator('#yanStartupHello').waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
+    await page.waitForFunction(() => window.__YAN_APP_READY__);
     await page.waitForTimeout(300);
 
     // --- left sidebar --------------------------------------------------------

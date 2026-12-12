@@ -100,6 +100,10 @@ test('ten real differently configured sessions overlap; prewarm, cancel, restart
   assert.equal(pool.routes[childID], pool.routes[legacyID]);
   const removed = await pool.deleteKernelSessionTrees([legacyID], root);
   assert.equal(removed.ok, true, JSON.stringify(removed));
-  await assert.rejects(owner.client.session.get({ sessionID: legacyID }));
-  await assert.rejects(pool.entry('legacy').client.session.get({ sessionID: legacyID }));
+  for (const entry of [owner, pool.entry('legacy')]) {
+    await entry.resources.use(async () => {
+      if (!entry.client) await entry.start(entry.lastStartConfig || {});
+      await assert.rejects(entry.client.session.get({ sessionID: legacyID }), /not.?found|404/i);
+    });
+  }
 });

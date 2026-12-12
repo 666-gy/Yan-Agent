@@ -39,7 +39,7 @@ Supported placeholders in args/env/url/headers: ${pluginRoot}, ${workspace}, ${c
 
 ## Deliver
 
-Call yan_skills_create_plugin with source_directory and the current task_id. It validates and copies the authored directory into a separate .yan-plugin directory in the task workspace. A failed call is not a completed package: fix the reported issue and retry. On success link the exact returned path and state whether execution was actually verified.
+Call yan_skills_create_plugin with source_directory. It validates and copies the authored directory into a separate .yan-plugin directory in the task workspace. A failed call is not a completed package: fix the reported issue and retry. On success link the exact returned path and state whether execution was actually verified.
 
 Creation does not automatically install, register or enable plugins. Installation is available only through the validated Yan Plugin installer. Do not route around validation using scripts, marketplace sources or registry edits. A compatible manifest is not evidence that external dependencies, accounts or tools work. Report declared requirements separately from runtime verification.
 

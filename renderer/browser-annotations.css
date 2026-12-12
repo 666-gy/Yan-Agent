@@ -1,15 +1,23 @@
 .browser-annotate-btn[aria-pressed="true"]{color:#60a5fa;background:rgba(59,130,246,.14)}
-.right-browser-toolbar-row{display:flex!important;flex-wrap:nowrap!important;align-items:center!important;gap:8px!important;grid-template-columns:none!important}
-.right-browser-toolbar-row>.tool-panel-nav{display:flex;flex:0 0 auto}
-.right-browser-toolbar-row>.browser-address-pill{flex:1 1 0!important;min-width:0!important;width:auto!important}
-.right-browser-toolbar-row>.browser-toolbar-actions{display:flex!important;flex:0 0 auto!important;align-items:center;gap:4px;margin-left:auto;white-space:nowrap}
-.browser-toolbar-actions>.browser-settings-wrap{flex:0 0 28px!important;margin:0!important;grid-column:auto!important;grid-row:auto!important}
-.browser-toolbar-actions>.browser-annotate-btn{flex:0 0 28px;width:28px}
+.right-browser-shell{container-type:inline-size}
+.right-browser-toolbar-row,.app.browser-focus-mode .right-browser-toolbar-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,440px) minmax(0,1fr);align-items:center;gap:8px}
+.browser-toolbar-left{display:flex;align-items:center;gap:8px;grid-column:1;grid-row:1;justify-self:start;white-space:nowrap}
+.right-browser-toolbar-row>.browser-address-pill,.app.browser-focus-mode .right-browser-toolbar-row>.browser-address-pill{grid-column:2;grid-row:1;min-width:0;width:100%}
+.right-browser-toolbar-row>.browser-settings-wrap,.app.browser-focus-mode .right-browser-toolbar-row>.browser-settings-wrap{grid-column:3;grid-row:1;justify-self:end}
+.right-browser-toolbar-row .browser-annotate-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;height:30px;padding:0 11px;border:1px solid var(--border);border-radius:var(--r-pill);font-size:12px;background:var(--bg-elev);white-space:nowrap}
+@container (max-width: 880px){
+  .right-browser-toolbar-row,.app.browser-focus-mode .right-browser-toolbar-row{grid-template-columns:minmax(0,1fr) auto}
+  .right-browser-toolbar-row>.browser-address-pill,.app.browser-focus-mode .right-browser-toolbar-row>.browser-address-pill{grid-column:1 / -1;grid-row:2;max-width:440px;justify-self:center}
+  .right-browser-toolbar-row>.browser-settings-wrap,.app.browser-focus-mode .right-browser-toolbar-row>.browser-settings-wrap{grid-column:2}
+}
+.app:not(.browser-focus-mode) .right-browser-toolbar-row{grid-template-columns:auto minmax(0,1fr) auto}
+.app:not(.browser-focus-mode) .right-browser-toolbar-row>.browser-address-pill{grid-column:2;grid-row:1;max-width:440px;justify-self:center}
+.app:not(.browser-focus-mode) .right-browser-toolbar-row>.browser-settings-wrap{grid-column:3;grid-row:1}
 .browser-annotation-layer{position:absolute;z-index:44;cursor:default;overflow:hidden;outline:none}
 .annotation-pill{cursor:grab}.annotation-pill:active,.annotation-dragging .annotation-pill{cursor:grabbing}.annotation-dragging{user-select:none}
 .browser-annotation-layer[hidden],.browser-annotation-layer [hidden]{display:none!important}
 .right-browser-shell.annotation-active .browser-agent-takeover{opacity:1;visibility:visible}
-.right-browser-shell.annotation-active:not(.agent-controlled) .browser-agent-input-shield,.right-browser-shell.annotation-active:not(.agent-controlled) .browser-agent-control-label,.right-browser-shell.annotation-active:not(.agent-controlled) .browser-agent-cursor{display:none}
+.right-browser-shell.annotation-active:not(.agent-controlled) .browser-agent-cursor{display:none}
 .browser-annotation-box{position:absolute;border:1px solid #60a5fa;background:#60a5fa18;pointer-events:none}
 .browser-annotation-info{position:absolute;pointer-events:none;white-space:pre-line;max-width:232px;padding:9px 12px;background:#18202eef;border:1px solid #506885;border-radius:9px;color:#e2e8f0;font:11px/1.7 sans-serif;box-shadow:0 8px 28px #0004}
 .browser-annotation-editor{position:absolute;width:min(328px,calc(100% - 16px));max-height:calc(100% - 16px);overflow:auto;padding:12px;background:var(--bg-panel,#202329);color:var(--text,#e5e7eb);border:1px solid #60a5fa66;border-radius:12px;box-shadow:0 14px 40px #0005;cursor:default;font-size:12px}

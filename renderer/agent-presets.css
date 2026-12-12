@@ -26,8 +26,20 @@
   position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 95;
   width: min(284px, calc(100vw - 64px)); padding: 0;
   border: 1px solid var(--border-soft); border-radius: 12px;
-  background: var(--bg-elev); box-shadow: var(--shadow); overflow: hidden;
+  background: var(--bg-elev); box-shadow: var(--shadow);
+  box-sizing: border-box;
+  max-height: min(var(--agent-preset-builtins-height, 520px), var(--agent-preset-available-height, calc(100dvh - 96px)));
+  overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: transparent transparent;
 }
+.agent-preset-menu.is-scrolling { scrollbar-color: var(--text-faint) transparent; }
+.agent-preset-menu::-webkit-scrollbar { width: 5px; }
+.agent-preset-menu::-webkit-scrollbar-track { background: transparent; }
+.agent-preset-menu::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; }
+.agent-preset-menu.is-scrolling::-webkit-scrollbar-thumb { background: var(--text-faint); }
 .agent-preset-menu > button {
   display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px;
   border: 0; border-radius: 0; background: transparent; color: var(--text);

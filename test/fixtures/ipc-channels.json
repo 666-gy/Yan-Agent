@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-09-19",
+  "generatedAt": "2026-12-01",
   "baselineCommit": "a8ba36b",
-  "count": 245,
+  "count": 299,
   "channels": [
     {
       "name": "app-snapshot:capture",
@@ -20,11 +20,63 @@
       "kind": "handle"
     },
     {
+      "name": "app:open-website",
+      "kind": "handle"
+    },
+    {
       "name": "bash:control",
       "kind": "handle"
     },
     {
       "name": "bash:list",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:close",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:close-tab",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:focus",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:init",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:is-maximized",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:meta",
+      "kind": "on"
+    },
+    {
+      "name": "browser-window:minimize",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:open",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:request-restore",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:restore",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:set-pinned",
+      "kind": "handle"
+    },
+    {
+      "name": "browser-window:toggle-maximize",
       "kind": "handle"
     },
     {
@@ -36,7 +88,15 @@
       "kind": "handle"
     },
     {
+      "name": "browser:check-ordinary-address",
+      "kind": "handle"
+    },
+    {
       "name": "browser:clear-data",
+      "kind": "handle"
+    },
+    {
+      "name": "browser:collaboration",
       "kind": "handle"
     },
     {
@@ -52,11 +112,19 @@
       "kind": "handle"
     },
     {
+      "name": "browser:load-playback",
+      "kind": "handle"
+    },
+    {
       "name": "browser:passkey-upgrade",
       "kind": "handle"
     },
     {
       "name": "browser:password-${name}",
+      "kind": "handle"
+    },
+    {
+      "name": "browser:prepare-playback",
       "kind": "handle"
     },
     {
@@ -69,6 +137,10 @@
     },
     {
       "name": "browser:tab-edited",
+      "kind": "on"
+    },
+    {
+      "name": "browser:tab-user-scroll",
       "kind": "on"
     },
     {
@@ -89,8 +161,7 @@
     },
     {
       "name": "computer-control:record-review",
-      "kind": "handle",
-      "file": "lib/main/computer-control.js"
+      "kind": "handle"
     },
     {
       "name": "computer-control:remove-allowed",
@@ -133,38 +204,52 @@
       "kind": "handle"
     },
     {
+      "name": "custom-agent:exposure",
+      "kind": "handle"
+    },
+    {
+      "name": "custom-agent:remove",
+      "kind": "handle"
+    },
+    {
+      "name": "custom-agent:reveal-prompt",
+      "kind": "handle"
+    },
+    {
+      "name": "custom-agent:tool-catalog",
+      "kind": "handle"
+    },
+    {
+      "name": "custom-agent:update-tools",
+      "kind": "handle"
+    },
+    {
       "name": "dsh-review:write-html",
       "kind": "handle"
     },
     {
       "name": "external-agents:acknowledge-stop",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "external-agents:cancel",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "external-agents:choose-executable",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "external-agents:list",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "external-agents:result",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "external-agents:status",
-      "kind": "handle",
-      "file": "lib/main/external-agents.js"
+      "kind": "handle"
     },
     {
       "name": "file:choose-directory",
@@ -183,6 +268,10 @@
       "kind": "handle"
     },
     {
+      "name": "file:upload-${method}",
+      "kind": "handle"
+    },
+    {
       "name": "general:local-status",
       "kind": "handle"
     },
@@ -196,8 +285,7 @@
     },
     {
       "name": "gh:connection-status",
-      "kind": "handle",
-      "file": "lib/main/ipc-gh.js"
+      "kind": "handle"
     },
     {
       "name": "gh:detect",
@@ -225,8 +313,7 @@
     },
     {
       "name": "gh:pr-merge",
-      "kind": "handle",
-      "file": "lib/main/ipc-gh.js"
+      "kind": "handle"
     },
     {
       "name": "gh:pr-view",
@@ -234,8 +321,7 @@
     },
     {
       "name": "gh:review-project",
-      "kind": "handle",
-      "file": "lib/main/ipc-gh.js"
+      "kind": "handle"
     },
     {
       "name": "git:branch-create",
@@ -319,8 +405,7 @@
     },
     {
       "name": "git:worktree-archive",
-      "kind": "handle",
-      "file": "lib/main/ipc-git.js"
+      "kind": "handle"
     },
     {
       "name": "git:worktree-create",
@@ -340,8 +425,7 @@
     },
     {
       "name": "git:worktree-restore",
-      "kind": "handle",
-      "file": "lib/main/ipc-git.js"
+      "kind": "handle"
     },
     {
       "name": "git:worktree-status",
@@ -349,13 +433,11 @@
     },
     {
       "name": "git:worktrees-cleanup",
-      "kind": "handle",
-      "file": "lib/main/ipc-git.js"
+      "kind": "handle"
     },
     {
       "name": "git:worktrees-managed",
-      "kind": "handle",
-      "file": "lib/main/ipc-git.js"
+      "kind": "handle"
     },
     {
       "name": "image:cancel",
@@ -395,6 +477,10 @@
     },
     {
       "name": "mcp:add",
+      "kind": "handle"
+    },
+    {
+      "name": "mcp:cache-tools",
       "kind": "handle"
     },
     {
@@ -450,6 +536,42 @@
       "kind": "handle"
     },
     {
+      "name": "nested:answer",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:bind",
+      "kind": "on"
+    },
+    {
+      "name": "nested:navigation",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:open",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:preferences",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:send",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:start",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:state",
+      "kind": "handle"
+    },
+    {
+      "name": "nested:stop",
+      "kind": "handle"
+    },
+    {
       "name": "opencode:cancel-interjection",
       "kind": "handle"
     },
@@ -491,6 +613,10 @@
     },
     {
       "name": "opencode:run-changes",
+      "kind": "handle"
+    },
+    {
+      "name": "opencode:run-settlement",
       "kind": "handle"
     },
     {
@@ -539,8 +665,7 @@
     },
     {
       "name": "pet:refresh-data",
-      "kind": "on",
-      "file": "lib/main/windows/pet.js"
+      "kind": "on"
     },
     {
       "name": "pet:stop-task",
@@ -563,11 +688,11 @@
       "kind": "handle"
     },
     {
-      "name": "plugins:add-marketplace",
+      "name": "plugins:catalog",
       "kind": "handle"
     },
     {
-      "name": "plugins:catalog",
+      "name": "plugins:check-update",
       "kind": "handle"
     },
     {
@@ -583,11 +708,19 @@
       "kind": "handle"
     },
     {
+      "name": "plugins:install-repository",
+      "kind": "handle"
+    },
+    {
       "name": "plugins:list",
       "kind": "handle"
     },
     {
-      "name": "plugins:markets",
+      "name": "plugins:official-market-refresh",
+      "kind": "handle"
+    },
+    {
+      "name": "plugins:official-market-status",
       "kind": "handle"
     },
     {
@@ -603,11 +736,15 @@
       "kind": "handle"
     },
     {
+      "name": "plugins:preview-repository",
+      "kind": "handle"
+    },
+    {
       "name": "plugins:remove",
       "kind": "handle"
     },
     {
-      "name": "plugins:remove-marketplace",
+      "name": "plugins:search",
       "kind": "handle"
     },
     {
@@ -616,6 +753,10 @@
     },
     {
       "name": "powershell:open-external",
+      "kind": "handle"
+    },
+    {
+      "name": "preview:playback",
       "kind": "handle"
     },
     {
@@ -680,8 +821,27 @@
     },
     {
       "name": "remote-control:info",
-      "kind": "handle",
-      "file": "lib/main/remote-control.js"
+      "kind": "handle"
+    },
+    {
+      "name": "scheduled-tasks:create",
+      "kind": "handle"
+    },
+    {
+      "name": "scheduled-tasks:get",
+      "kind": "handle"
+    },
+    {
+      "name": "scheduled-tasks:list",
+      "kind": "handle"
+    },
+    {
+      "name": "scheduled-tasks:remove",
+      "kind": "handle"
+    },
+    {
+      "name": "scheduled-tasks:update",
+      "kind": "handle"
     },
     {
       "name": "session:agent-command-result",
@@ -713,8 +873,11 @@
     },
     {
       "name": "session:export-json",
-      "kind": "handle",
-      "file": "lib/main/ipc-session.js"
+      "kind": "handle"
+    },
+    {
+      "name": "session:fork",
+      "kind": "handle"
     },
     {
       "name": "session:get",
@@ -765,6 +928,10 @@
       "kind": "handle"
     },
     {
+      "name": "skills:open-document",
+      "kind": "handle"
+    },
+    {
       "name": "skills:read",
       "kind": "handle"
     },
@@ -793,6 +960,30 @@
       "kind": "handle"
     },
     {
+      "name": "ui-ext:host-stats",
+      "kind": "handle"
+    },
+    {
+      "name": "ui-ext:list",
+      "kind": "handle"
+    },
+    {
+      "name": "ui-ext:load",
+      "kind": "handle"
+    },
+    {
+      "name": "ui-ext:open-dir",
+      "kind": "handle"
+    },
+    {
+      "name": "ui-ext:purge-cache",
+      "kind": "handle"
+    },
+    {
+      "name": "ui-ext:read",
+      "kind": "handle"
+    },
+    {
       "name": "update:check",
       "kind": "handle"
     },
@@ -814,6 +1005,10 @@
     },
     {
       "name": "video:generate",
+      "kind": "handle"
+    },
+    {
+      "name": "video:generated-url",
       "kind": "handle"
     },
     {
@@ -854,53 +1049,43 @@
     },
     {
       "name": "voice:cancel",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:cancel-preparation",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:configure",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:prepare",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:remove-models",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:status",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:stream-chunk",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:stream-finish",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:stream-start",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "voice:transcribe",
-      "kind": "handle",
-      "file": "lib/main/voice-input.js"
+      "kind": "handle"
     },
     {
       "name": "vscode:launch",
@@ -939,11 +1124,19 @@
       "kind": "on"
     },
     {
+      "name": "win:quit-app",
+      "kind": "on"
+    },
+    {
       "name": "win:toggle-maximize",
       "kind": "on"
     },
     {
       "name": "win:ui-ready",
+      "kind": "on"
+    },
+    {
+      "name": "win:unread-task-count",
       "kind": "on"
     },
     {

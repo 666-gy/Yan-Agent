@@ -25,7 +25,7 @@ function fixture(t) {
 test('review applies date and archive filters, reports real sizes and counts nested subagents without sending content', async t => {
   const f = fixture(t);
   const archived = await f.chat(100, '旧归档'), active = await f.chat(200, '旧聊天'), recent = await f.chat(5, '新聊天');
-  f.store.setSessionArchivedRecord([archived.id, recent.id], true);
+  await f.store.setSessionArchivedRecord([archived.id, recent.id], true);
   const result = await collectStorageReview({ dataDir: f.dataDir, options: { days: 30, scope: 'archived' } });
   assert.deepEqual(result.chats.map(x => x.id), [archived.id]);
   assert.equal(result.chats[0].subagents, 2);
@@ -38,20 +38,22 @@ test('review applies date and archive filters, reports real sizes and counts nes
 test('cleanup rechecks recency, archive membership and running status; successful deletion removes the real file', async t => {
   const f = fixture(t);
   const old = await f.chat(100, '旧聊天'), recent = await f.chat(1, '新聊天');
-  f.store.setSessionArchivedRecord([old.id], true);
+  await f.store.setSessionArchivedRecord([old.id], true);
   assert.equal((await f.store.deleteSessionRecord(recent.id, { confirmed: true, cleanupDays: 30 })).code, 'cleanup-filter-changed');
   assert.equal((await f.store.deleteSessionRecord(old.id, { confirmed: true, cleanupDays: 365 })).code, 'cleanup-filter-changed');
   f.activeRuns.set('run', { yanSessionId: old.id });
   assert.equal((await f.store.deleteSessionRecord(old.id, { confirmed: true, cleanupDays: 30, archivedOnly: true })).ok, false);
   f.activeRuns.clear();
-  f.store.setSessionArchivedRecord([old.id], false);
+  await f.store.setSessionArchivedRecord([old.id], false);
   assert.equal((await f.store.deleteSessionRecord(old.id, { confirmed: true, cleanupDays: 30, archivedOnly: true })).ok, false);
-  f.store.setSessionArchivedRecord([old.id], true);
+  await f.store.setSessionArchivedRecord([old.id], true);
   // Simulate a chat updated after its review row was shown.
   const changed = { ...old, updatedAt: Date.now() }; fs.writeFileSync(f.store.sessionPath(old.id), JSON.stringify(changed));
   assert.equal((await f.store.deleteSessionRecord(old.id, { confirmed: true, cleanupDays: 30, archivedOnly: true })).ok, false);
   assert.equal(fs.existsSync(f.store.sessionPath(old.id)), true);
   fs.writeFileSync(f.store.sessionPath(old.id), JSON.stringify(old));
+  // These same-size writes can land in the same filesystem clock tick on Windows.
+  fs.utimesSync(f.store.sessionPath(old.id), new Date(old.updatedAt), new Date(old.updatedAt));
   assert.equal((await f.store.deleteSessionRecord(old.id, { confirmed: true, cleanupDays: 30, archivedOnly: true })).ok, true);
   assert.equal(fs.existsSync(f.store.sessionPath(old.id)), false);
   assert.equal(fs.existsSync(f.store.sessionPath(recent.id)), true);

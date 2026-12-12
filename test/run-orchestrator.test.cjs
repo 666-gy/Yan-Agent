@@ -5,6 +5,33 @@ const assert = require('node:assert/strict');
 const { startRun } = require('../lib/run-orchestrator');
 const { createRunContext } = require('./helpers/run-context.cjs');
 
+test('a failed admission releases its slot and notifies the nested scheduler', async t => {
+  const { ctx } = createRunContext(t);
+  const session = { id: 'parent', memoryEnabled: false };
+  ctx.sessionStore.readSessionRecord = async () => session;
+  ctx.skillsRuntime.selectedRunSkills = async () => ({ error: 'skill unavailable' });
+  const observed = [];
+  ctx.nestedSessions = { group: () => null, child: () => null, pump: async () => {
+    observed.push([ctx.openCodeActiveRuns.size, ctx.openCodeRunAdmissions.size]);
+  } };
+  const result = await startRun(ctx, { runId: 'failed', yanSessionId: session.id, prompt: 'ready' });
+  assert.equal(result.error, 'skill unavailable');
+  assert.deepEqual(observed, [[0, 0]]);
+});
+
+test('dispatch uses the subagent identity registered by the runtime builder', async t => {
+  const fixture = createRunContext(t);
+  fixture.config.agent.subagentModel = { providerId: 'stored-provider', modelId: 'stored-model' };
+  const registered = { providerId: 'registered-alias', modelId: 'stored-model', supplierId: 'other' };
+  const config = { yanSubagentModel: registered };
+  fixture.ctx.mcpRuntimeConfig.getOpenCodeRuntimeConfig = () => config;
+  assert.equal((await startRun(fixture.ctx, { runId: 'child-config', utility: true })).ok, true);
+  assert.equal(fixture.calls.provider[0].request.subagentModel, registered);
+  assert.equal(fixture.calls.provider[0].request.openCodeConfig, config);
+  fixture.complete({ status: 'done', text: 'done' });
+  await fixture.idle;
+});
+
 test('releasing computer input leaves the actual model run active and able to complete', async t => {
   const { createComputerAdapter } = require('../lib/yan-computer-mcp');
   const fixture = createRunContext(t);
@@ -216,18 +243,19 @@ test('provider completion and rejection use the current window and release run s
   for (const reject of [false, true]) {
     const fixture = createRunContext(t);
     let currentWindow = null;
-    const sent = [];
+    const { promise: delivered, resolve: receive } = Promise.withResolvers();
     fixture.ctx.getMainWindow = () => currentWindow;
     assert.equal((await startRun(fixture.ctx, { runId: 'run', utility: true })).ok, true);
-    currentWindow = { isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } };
+    currentWindow = { isDestroyed: () => false, webContents: { send: (...args) => receive(args) } };
     fixture.calls.provider[0].emit({ type: 'file.edited', data: { file: 'example.js' } });
     assert.equal(fixture.calls.events.at(-1).event.type, 'yan.review.invalidated');
     if (reject) fixture.fail(new Error('provider unavailable'));
     else fixture.complete({ status: 'done', text: 'done' });
     await fixture.idle;
+    const [channel, payload] = await delivered;
     assert.equal(fixture.calls.completed[0].result.status, reject ? 'error' : 'done');
-    assert.equal(sent[0][0], 'opencode:completed');
-    assert.equal(sent[0][1].result.status, reject ? 'error' : 'done');
+    assert.equal(channel, 'opencode:completed');
+    assert.equal(payload.result.status, reject ? 'error' : 'done');
     assert.equal(fixture.ctx.openCodeActiveRuns.size, 0);
     assert.deepEqual(fixture.calls.released, ['run']);
   }

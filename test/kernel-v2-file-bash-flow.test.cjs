@@ -31,7 +31,7 @@ test('real V2 publishes live file snapshots and tester executes a diagnostic scr
       else if (!child && parentStep === 2) call = { name: 'bash', arguments: JSON.stringify({ command: 'node -e "require(\'fs\').writeFileSync(\'sample.txt\', \'after\\n\')"' }) };
       else if (!child && parentStep === 3) {
         await delay(600); // Give the live manifest time to arrive before finalization.
-        call = { name: 'subagent', arguments: JSON.stringify({ agent: 'tester', description: 'Run diagnostic', prompt: 'DIAGNOSTIC_CHILD: run node probe.cjs and report.' }) };
+        call = { name: 'spawn_agent', arguments: JSON.stringify({ name: 'Run diagnostic', prompt: 'DIAGNOSTIC_CHILD: run node probe.cjs and report.' }) };
       }
       if (child) childOutputs.push(...body.messages.filter(m => m.role === 'tool').map(m => m.content));
     }

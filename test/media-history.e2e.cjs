@@ -56,6 +56,17 @@ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-media-history-e2e
     });
 
     assert.deepEqual(counts, { images: 1, videos: 1 });
+    const videoDir = path.join(userDataDir, 'YanData', 'generated-videos');
+    fs.mkdirSync(videoDir, { recursive: true });
+    const localPath = path.join(videoDir, '0123456789abcdef0123456789abcdef.mp4');
+    fs.writeFileSync(localPath, Buffer.from('fixture'));
+    const url = require('node:url').pathToFileURL(localPath).href;
+    await page.evaluate(localUrl => {
+      clearMessages();
+      renderDirectMediaAssets(document.querySelector('#messages'), [{ type: 'video', url: localUrl }]);
+    }, url);
+    await page.waitForFunction(localUrl => document.querySelector('#messages video')?.src === localUrl, url);
+    assert.equal(await page.evaluate(() => api.generatedVideoUrl('../config.json')), null);
     console.log(JSON.stringify({ ok: true, counts }));
   } finally {
     await application?.close().catch(() => {});

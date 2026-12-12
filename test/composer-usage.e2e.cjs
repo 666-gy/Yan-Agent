@@ -145,7 +145,11 @@ const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-composer-usage-'));
         triggerTop: triggerBox.top,
         triggerCenter: (triggerBox.left + triggerBox.right) / 2,
         compressLeft: compressBox.left,
-        compressTop: compressBox.top,
+        compressRight: compressBox.right,
+        compressCenterY: (compressBox.top + compressBox.bottom) / 2,
+        compressBorder: getComputedStyle(document.querySelector('#contextCompressBtn')).borderTopWidth,
+        compressRadius: getComputedStyle(document.querySelector('#contextCompressBtn')).borderTopLeftRadius,
+        hintBox: box('#contextRingHint'),
         header: document.querySelector('.context-usage-head')?.innerText || '',
         percent: document.querySelector('#contextRingPercent')?.textContent,
         value: document.querySelector('#contextRingValue')?.textContent,
@@ -161,8 +165,11 @@ const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-composer-usage-'));
     assert.ok(contextGeometry.triggerTop - contextGeometry.panelBottom <= 12, 'context panel keeps a small gap');
     assert.ok(Math.abs(contextGeometry.panelCenter - contextGeometry.triggerCenter) <= 1, 'context panel is anchored to the context pill');
     assert.ok(contextGeometry.panelLeft >= 0 && contextGeometry.panelRight <= contextGeometry.viewportWidth, 'context panel stays inside the viewport');
-    assert.ok(contextGeometry.compressLeft - contextGeometry.panelLeft <= 20, 'compress button sits at the panel left edge');
-    assert.ok(contextGeometry.compressTop - contextGeometry.panelTop <= 20, 'compress button sits at the panel top edge');
+    assert.ok(contextGeometry.compressRight > contextGeometry.panelCenter, 'compress button sits on the right side of the panel');
+    assert.ok(contextGeometry.panelRight - contextGeometry.compressRight <= 22, 'compress button hugs the panel right padding');
+    assert.ok(Math.abs(contextGeometry.compressCenterY - (contextGeometry.hintBox.top + contextGeometry.hintBox.bottom) / 2) <= 3, 'compress button shares the compaction hint row');
+    assert.ok(parseFloat(contextGeometry.compressBorder) > 0.5, 'compress button keeps a visible pill border');
+    assert.equal(contextGeometry.compressRadius, '999px', 'compress button stays a pill');
     assert.match(await page.locator('#contextCompressBtn').innerText(), /我来压缩/);
     assert.match(contextGeometry.header, /上下文已用/);
     assert.equal(contextGeometry.percent, '45%');
@@ -179,7 +186,33 @@ const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-composer-usage-'));
 
     await page.locator('#messages').click({ position: { x: 30, y: 30 } });
     await page.waitForTimeout(120);
-    assert.equal(await page.locator('#contextRingPanel').isVisible(), true, 'context panel is persistent outside clicks');
+    assert.equal(await page.locator('#contextRingPanel').isVisible(), false, 'outside click closes the context panel');
+    assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'false', 'context pill drops expanded state after outside click');
+
+    // Clicking inside the panel itself must not close it.
+    await contextTrigger.click();
+    await page.waitForTimeout(120);
+    assert.equal(await page.locator('#contextRingPanel').isVisible(), true, 'context pill reopens the panel');
+    await page.locator('#contextRingPanel .context-usage-head').click();
+    await page.waitForTimeout(120);
+    assert.equal(await page.locator('#contextRingPanel').isVisible(), true, 'clicking inside the context panel keeps it open');
+
+    // The panel is also opened from the composer's status command, i.e. inside
+    // the very click the outside-close listener sees; it must survive that click.
+    await page.evaluate(() => {
+      const host = document.createElement('button');
+      host.id = 'e2eStatusCommand';
+      host.textContent = 'status';
+      host.addEventListener('click', () => setContextRingPanelOpen(true, { refresh: true }));
+      document.body.append(host);
+      host.click();
+      host.remove();
+    });
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('#contextRingPanel').isVisible(), true, 'status command opens the panel without closing it');
+    await page.locator('#messages').click({ position: { x: 30, y: 30 } });
+    await page.waitForTimeout(120);
+    assert.equal(await page.locator('#contextRingPanel').isVisible(), false, 'outside click still closes a command-opened panel');
 
     // Token and context panels stay mutually exclusive, and closing the token
     // panel must not bring the context panel back.

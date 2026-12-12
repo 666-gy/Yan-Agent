@@ -44,6 +44,31 @@ test('V2 seeds the native ripgrep binary from an existing cache', () => {
   }
 });
 
+test('V2 uses existing shared and pooled storage through a relocated profile', t => {
+  const { profileDataDir } = require('../lib/main/profile-data-dir');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-profile-junction-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const physical = path.join(base, 'moved');
+  const alias = path.join(base, 'yan-agent');
+  assert.equal(profileDataDir(physical), path.join(physical, 'YanData')); // first launch
+  fs.mkdirSync(physical);
+  fs.symlinkSync(physical, alias, 'junction');
+  const data = profileDataDir(alias);
+  for (const route of ['', path.join('opencode-sessions-v2', 'test-session')]) {
+    const paths = runtimePaths(path.resolve(__dirname, '..'), path.join(data, route));
+    const original = runtimePaths(path.resolve(__dirname, '..'), path.join(physical, 'YanData', route));
+    fs.mkdirSync(path.dirname(original.database), { recursive: true });
+    fs.writeFileSync(original.database, 'existing');
+    validateStorage(paths);
+    assert.equal(fs.readFileSync(paths.database, 'utf8'), 'existing');
+    const legacy = path.join(base, 'legacy-' + (route ? 'pooled' : 'shared'));
+    fs.mkdirSync(legacy);
+    fs.symlinkSync(legacy, paths.state, 'junction');
+    assert.throws(() => validateStorage(paths), /cannot use a link/);
+    assert.deepEqual(fs.readdirSync(legacy), []);
+  }
+});
+
 test('V2 rejects a nested data junction to the legacy directory', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-v2-junction-'));
   const paths = runtimePaths(path.resolve(__dirname, '..'), dir);
@@ -65,7 +90,7 @@ test('V2 refuses altered executable bytes and mismatched client packages', async
   const paths = { runtime: dir, executable: path.join(dir, 'node.exe'), clientPackage: path.join(dir, 'package.json') };
   try {
     fs.writeFileSync(paths.executable, 'not-the-pinned-runtime');
-    fs.writeFileSync(paths.clientPackage, JSON.stringify({ version: '2.0.27' }));
+    fs.writeFileSync(paths.clientPackage, JSON.stringify({ version: require('../vendor/opencode-v2/runtime.json').version }));
     await assert.rejects(verifyRuntime(paths), /SHA-256 mismatch/);
     fs.writeFileSync(paths.clientPackage, JSON.stringify({ version: '1.18.11' }));
     await assert.rejects(verifyRuntime(paths), /client version mismatch/);

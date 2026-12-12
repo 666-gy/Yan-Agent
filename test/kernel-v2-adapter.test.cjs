@@ -37,6 +37,9 @@ test('web search onboarding is configured separately from model questions', asyn
   const decode = Schema.decodeUnknownSync(ConfigWebSearch.Selection);
   for (const input of [{}, { providers: {} }]) {
     const config = translateConfig(input);
+    assert.equal(config.automations, false);
+    assert.equal(config.compaction.background, false);
+    assert.equal(translateConfig({ ...input, compaction: { background: true } }).compaction.background, true);
     assert.deepEqual(config.websearch, { provider: 'random' });
     assert.equal(decode(config.websearch).provider, 'random');
     assert.equal(translateConfig({ ...input, websearch: false }).websearch, false);
@@ -88,7 +91,7 @@ function fakeClient(session, { idle, events = [] } = {}) {
   const calls = { list: [] };
   const client = {
     calls,
-    session: { list: async () => ({ data: [] }), interrupt: async () => {}, diff: async () => [], form: { list: async () => [] }, ...session },
+    session: { list: async () => ({ data: [] }), interrupt: async () => {}, wait: async () => {}, diff: async () => [], form: { list: async () => [] }, ...session },
     permission: { list: async () => [] },
     message: { list: async input => {
       calls.list.push(input);
@@ -130,7 +133,7 @@ test('V2 submits selected skill context and distinguishes kernel interruption fr
     const result = await adapter.run({ runId: 'test', workspace: os.tmpdir(), hasUserWorkspace: true,
       prompt: 'Apply selected skill', selectedSkills: [{ id: 'proof', prompt: 'SECRET_SKILL_MARKER' }] });
     assert.match(submitted.text, /SECRET_SKILL_MARKER/);
-    assert.match(submitted.text, /task_id=test/);
+    assert.match(submitted.text, /task_id="test"/);
     assert.equal(result.status, cancelled ? 'interrupted' : 'error');
     if (!cancelled) assert.match(result.error, /非用户取消/);
   }

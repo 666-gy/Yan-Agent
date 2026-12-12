@@ -1,0 +1,5 @@
+/* 消粪面板的少量补充样式；外壳样式来自宿主 ui-extensions.css。 */
+.ui-ext-panel[data-ext-id="muck"] .ui-ext-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-text, #f0a48a);
+}

@@ -15,6 +15,29 @@ window.YanAgentPresets = (() => {
   document.getElementById('newTaskWorkspace').append(host);
   const trigger = host.querySelector('#agentPresetButton');
   const menu = host.querySelector('#agentPresetMenu');
+  let scrollTimer;
+  function revealScrollbar() {
+    if (menu.scrollHeight <= menu.clientHeight) return;
+    menu.classList.add('is-scrolling');
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => menu.classList.remove('is-scrolling'), 900);
+  }
+  function fitMenu() {
+    const builtinHeight = ['standard', 'minimal', 'creative', 'daily', 'uncensored']
+      .reduce((height, id) => height + menu.querySelector(`[data-preset="${id}"]`).getBoundingClientRect().height, 0);
+    const style = getComputedStyle(menu);
+    menu.style.setProperty('--agent-preset-builtins-height', `${builtinHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)}px`);
+    const rect = host.getBoundingClientRect();
+    const above = Math.max(0, rect.top - 14);
+    const below = Math.max(0, window.innerHeight - rect.bottom - 14);
+    const opensBelow = above < 180 && below > above;
+    menu.style.bottom = opensBelow ? 'auto' : 'calc(100% + 6px)';
+    menu.style.top = opensBelow ? 'calc(100% + 6px)' : 'auto';
+    menu.style.setProperty('--agent-preset-available-height', `${opensBelow ? below : above}px`);
+  }
+  menu.addEventListener('wheel', revealScrollbar, { passive: true });
+  menu.addEventListener('scroll', revealScrollbar, { passive: true });
+  window.addEventListener('resize', () => { if (!menu.classList.contains('hidden')) fitMenu(); });
   let options = [...menu.querySelectorAll('[data-preset]')];
   let icons = {};
   let saving = false;
@@ -76,6 +99,8 @@ window.YanAgentPresets = (() => {
     }
   }
   function close(focus = false) {
+    clearTimeout(scrollTimer);
+    menu.classList.remove('is-scrolling');
     menu.classList.add('hidden');
     trigger.setAttribute('aria-expanded', 'false');
     if (focus) trigger.focus();
@@ -105,8 +130,11 @@ window.YanAgentPresets = (() => {
     setAttachmentMenuOpen(false);
     sync();
     menu.classList.remove('hidden');
+    fitMenu();
     trigger.setAttribute('aria-expanded', 'true');
     options.find(option => option.dataset.preset === current()).focus();
+    // Creation can run inside Code Mode without a top-level create_agent event.
+    void refresh().catch(error => console.warn('[agent-presets] refresh failed:', error));
   }
   trigger.addEventListener('click', () => menu.classList.contains('hidden') ? open() : close());
   async function selectPreset(option) {
@@ -128,7 +156,9 @@ window.YanAgentPresets = (() => {
       if (!confirmed || state.currentSession?.id !== session.id || !isBlankNewChat(session)) return;
     }
     const previous = session.agentPreset;
+    const previousMode = session.reasoningMode;
     session.agentPreset = option.dataset.preset;
+    if (previousMode === 'persistent' && !canUsePersistent(getAgentModelSelection(session), session)) session.reasoningMode = 'medium';
     saving = true;
     close(true);
     sync();
@@ -140,8 +170,9 @@ window.YanAgentPresets = (() => {
       if (summary) summary.agentPreset = session.agentPreset;
     } catch (error) {
       session.agentPreset = previous;
+      session.reasoningMode = previousMode;
       toast(`模式保存失败：${error.message || error}`);
-    } finally { saving = false; sync(); updateContextInfo(); }
+    } finally { saving = false; sync(); renderModelBadge(); updateContextInfo(); }
   }
   menu.addEventListener('click', event => {
     const option = event.target.closest('[data-preset]');
@@ -165,8 +196,10 @@ window.YanAgentPresets = (() => {
     return response.json();
   }).then(value => { icons = value; sync(); }).catch(error => console.warn('[agent-presets]', error));
   async function refresh() {
-    state.config = await api.getConfig();
+    const config = await api.getConfig();
+    state.config.customAgents = config.customAgents || [];
     sync();
+    if (!menu.classList.contains('hidden')) fitMenu();
     return customAgents();
   }
   sync();

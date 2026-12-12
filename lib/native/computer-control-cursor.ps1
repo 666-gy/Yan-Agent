@@ -2,15 +2,26 @@ param([int]$ParentPid)
 $ErrorActionPreference = 'Stop'
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 public static class YanControlCursor {
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA {
+        public uint size; public IntPtr window; public uint callback, edge; public RECT rect; public IntPtr parameter;
+    }
+    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message, ref APPBARDATA data);
+    public static bool TaskbarAutoHides() {
+        var data = new APPBARDATA { size = (uint)Marshal.SizeOf(typeof(APPBARDATA)) };
+        return (SHAppBarMessage(4, ref data).ToUInt64() & 1) != 0; // ABM_GETSTATE / ABS_AUTOHIDE
+    }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public POINT point; public uint privateData; }
     delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
     static MouseHook callback = OnMouse;
     static IntPtr hook;
+    static readonly BlockingCollection<string> feedback = new BlockingCollection<string>(32);
     [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int kind, MouseHook proc, IntPtr module, uint thread);
     [DllImport("kernel32.dll", CharSet=CharSet.Auto)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr handle);
@@ -21,23 +32,25 @@ public static class YanControlCursor {
         int kind = message.ToInt32();
         if (code >= 0 && (kind == 0x201 || kind == 0x204 || kind == 0x207)) {
             var point = (POINT)Marshal.PtrToStructure(data, typeof(POINT));
-            Emit(point, "click");
+            // A low-level mouse hook must return promptly, even if the host is
+            // busy and its stdout pipe is full. Never write to the pipe here.
+            feedback.TryAdd("{\"type\":\"click\",\"x\":" + point.x + ",\"y\":" + point.y + ",\"time\":" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "}");
         }
         return CallNextHookEx(hook, code, message, data);
-    }
-    static void Emit(POINT point, string kind) {
-        Console.WriteLine("{\"type\":\"" + kind + "\",\"x\":" + point.x + ",\"y\":" + point.y + "}");
     }
     public static void StartFeedback() {
         hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0);
         if (hook == IntPtr.Zero) throw new Exception("Cannot observe control pointer");
+        System.Threading.Tasks.Task.Run(() => {
+            try { foreach (string message in feedback.GetConsumingEnumerable()) Console.WriteLine(message); }
+            catch (System.IO.IOException) { }
+        });
     }
     public static void PumpFeedback() {
         MSG message;
         while (PeekMessage(out message, IntPtr.Zero, 0, 0, 1)) {}
-        POINT point; if (GetCursorPos(out point)) Emit(point, "move");
     }
-    public static void StopFeedback() { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+    public static void StopFeedback() { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); hook = IntPtr.Zero; feedback.CompleteAdding(); }
     public static System.Threading.Tasks.Task<string> WaitForExit() {
         return System.Threading.Tasks.Task.Run(() => Console.ReadLine());
     }
@@ -81,6 +94,7 @@ try {
     if (!$owner.HasExited -and !$inputClosed.IsCompleted) {
         [YanControlCursor]::Apply()
         [YanControlCursor]::StartFeedback()
+        [Console]::WriteLine('{"type":"taskbar","autoHide":' + [YanControlCursor]::TaskbarAutoHides().ToString().ToLowerInvariant() + '}')
         [Console]::WriteLine('ready')
         while (!$inputClosed.IsCompleted -and !$owner.HasExited) {
             [YanControlCursor]::PumpFeedback()

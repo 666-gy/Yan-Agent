@@ -6,10 +6,33 @@ const assert = require('node:assert/strict');
 const { buildOpenCodeConfig, contextAnchorSystem } = require('../lib/kernel-policy');
 
 const {
+  resumeContextPressure,
   normalizeContextSettings,
   contextKToTokens,
   contextTokensToK
 } = require('../lib/context-settings');
+
+test('large-context recovery uses a stalled first request on the same session and model, not lifetime usage', () => {
+  const model = { modelId: 'm', providerId: 'p' };
+  const measured = { ...model, openCodeSessionId: 's', contextTokens: 455089, status: 'done', completedAt: 20 };
+  const stalled = { ...measured, status: 'interrupted', completedAt: 60, contextTokens: 0,
+    performance: { streamEvents: 0, requestCount: 1, requests: [{ ttftMs: null, totalMs: 36071 }] } };
+  const estimate = (last, extra = {}) => resumeContextPressure({ openCodeSessionId: 's', messages: [measured, last].map(agentRun => ({ agentRun })), ...extra }, 's', model);
+  assert.deepEqual(estimate(stalled), { tokens: 455089, stalled: true });
+  assert.deepEqual(estimate(measured), { tokens: 455089, stalled: false });
+  for (const change of [{ status: 'done' }, { openCodeSessionId: 'other' }, { toolCallCount: 1 },
+    { performance: { ...stalled.performance, streamEvents: 1 } }, { performance: { ...stalled.performance, requests: [{ ttftMs: null, totalMs: 2000 }] } }]) {
+    assert.equal(estimate({ ...stalled, ...change }), null);
+  }
+  assert.equal(estimate(stalled, { contextCompression: { completedAt: 30 } }), null);
+  // A failed source turn can still have a measured context from its last tool step.
+  for (const source of [{ ...measured, modelId: 'old' }, { ...measured, providerId: 'old', status: 'error' }]) {
+    assert.deepEqual(estimate(source), { tokens: 455089, stalled: false, modelChanged: true });
+    const retry = { openCodeSessionId: 's', messages: [source, stalled].map(agentRun => ({ agentRun })) };
+    assert.deepEqual(resumeContextPressure(retry, 's', model), { tokens: 455089, stalled: true, modelChanged: true });
+    assert.equal(resumeContextPressure({ ...retry, contextCompression: { completedAt: 25 } }, 's', model), null);
+  }
+});
 
 function requestWithContext(contextWindow = 128_000, compactionThreshold = Math.floor(contextWindow * 0.75)) {
   return {

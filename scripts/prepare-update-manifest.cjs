@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { parseLatestYml } = require('../lib/update-checker');
 
 const root = path.join(__dirname, '..');
-const dist = path.join(root, 'dist');
+const dist = path.resolve(root, process.env.YAN_RELEASE_DIR || 'dist');
 const feedPath = path.join(dist, 'latest.yml');
 if (!fs.existsSync(feedPath)) throw new Error('dist/latest.yml is missing; build the installer first');
 

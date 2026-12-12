@@ -40,7 +40,6 @@
   cursor: default;
   pointer-events: none;
 }
-.task-bar-folder-open-glyph { display: none; }
 .workspace-choice-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -81,8 +80,8 @@
   color: var(--text-dim);
 }
 .new-task-workspace-slot { min-width: 0; }
-.new-task-workspace #taskBarFolderWrap { display: flex; min-width: 0; }
-.new-task-workspace #taskBarFolder {
+.new-task-workspace #composerWorkspacePicker { display: flex; min-width: 0; }
+.new-task-workspace #composerWorkspaceButton {
   height: 28px;
   min-width: 0;
   max-width: min(360px, 100%);
@@ -98,16 +97,16 @@
   font-size: calc(var(--ui-scale, 14px) * 0.857143);
   font-weight: 400;
 }
-.new-task-workspace #taskBarFolder:hover:not(:disabled),
-.new-task-workspace #taskBarFolder[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
-.new-task-workspace #taskBarFolder:active:not(:disabled) { background: color-mix(in srgb, var(--text) 11%, transparent); }
-.new-task-workspace #taskBarFolder:focus-visible,
+.new-task-workspace #composerWorkspaceButton:hover:not(:disabled),
+.new-task-workspace #composerWorkspaceButton[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.new-task-workspace #composerWorkspaceButton:active:not(:disabled) { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.new-task-workspace #composerWorkspaceButton:focus-visible,
 .new-task-workspace .workspace-choice-item:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.new-task-workspace #taskBarFolder:disabled { opacity: .5; cursor: wait; }
-.new-task-workspace #taskBarFolder[aria-busy="true"] { opacity: .65; }
-.new-task-workspace #taskBarFolder[data-state="error"] { color: var(--danger); }
-.new-task-workspace #taskBarFolder[data-state="success"] { color: var(--text); }
-.new-task-workspace #taskBarFolder > svg { flex-shrink: 0; }
+.new-task-workspace #composerWorkspaceButton:disabled { opacity: .5; cursor: wait; }
+.new-task-workspace #composerWorkspaceButton[aria-busy="true"] { opacity: .65; }
+.new-task-workspace #composerWorkspaceButton[data-state="error"] { color: var(--danger); }
+.new-task-workspace #composerWorkspaceButton[data-state="success"] { color: var(--text); }
+.new-task-workspace #composerWorkspaceButton > svg { flex-shrink: 0; }
 .new-task-workspace .workspace-choice-menu {
   top: auto;
   bottom: calc(100% + 8px);

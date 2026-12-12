@@ -120,7 +120,7 @@
 
 html .settings-page-layer,
 html[data-theme="dark"] .settings-page-layer {
-  --bg: var(--settings-canvas);
+  --bg: inherit;
   --bg-elev: var(--settings-surface);
   --bg-elev2: var(--settings-control);
   --bg-soft: var(--settings-surface);
@@ -144,7 +144,7 @@ html[data-theme="dark"] .settings-page-layer {
   --text-md: calc(var(--ui-scale, 14px) * 15 / 14);
   --text-lg: calc(var(--ui-scale, 14px) * 18 / 14);
   color: var(--text);
-  background: var(--sidebar-bg);
+  background: var(--bg);
   font-family: var(--font-body);
   font-size: var(--text-base);
 }
@@ -930,15 +930,6 @@ html[data-reduce-motion="true"] *, html[data-reduce-motion="true"] *::before, ht
 .nested-sessions-settings-section { margin: 0 0 36px; }
 .nested-sessions-settings-section h2 { margin: 0; font-size: var(--text-md); font-weight: 600; }
 .nested-sessions-enable-section p { margin: 7px 0 0; color: var(--text-dim); font-size: var(--text-base); line-height: 1.6; }
-.nested-sessions-style-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
-.nested-style-card { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg); cursor: pointer; transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
-.nested-style-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-.nested-style-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
-.nested-style-card input { position: absolute; opacity: 0; pointer-events: none; }
-.nested-style-preview { position: relative; display: block; aspect-ratio: 2560 / 1530; overflow: hidden; border-radius: 11px; background: var(--bg-elev2); }
-.nested-style-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.nested-style-copy { display: grid; gap: 3px; padding: 0 4px 3px; }
-.nested-style-copy strong { font-size: var(--text-base); }
 .nested-enable-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 20px; border-radius: 16px; background: var(--bg); }
 .nested-enable-actions { display: flex; align-items: center; gap: 12px; }
 .nested-question-btn { width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 50%; color: var(--text-dim); background: transparent; font-weight: 700; cursor: pointer; }

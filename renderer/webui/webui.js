@@ -265,25 +265,25 @@ function renderWorkspaceMenu() {
     button.setAttribute('aria-pressed', String(choice.workspace === selectedWorkspace));
     button.innerHTML = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M6 15L7.4472 12.1056C7.786 11.428 8.4785 11 9.2361 11L19.9978 11C21.4451 11 22.4132 12.4897 21.8254 13.8123L19.6032 18.8123C19.2822 19.5345 18.5659 20 17.7756 20L4 20C2.8954 20 2 19.1046 2 18L2 6C2 4.8954 2.8954 4 4 4L7.3787 4C7.7765 4 8.158 4.158 8.4393 4.4393L9.5607 5.5607C9.842 5.842 10.2235 6 10.6213 6L17 6C18.1046 6 19 6.8954 19 8L19 11\"/></svg>";
     const label = document.createElement('span'); label.textContent = choice.label; label.title = choice.workspace; button.append(label);
-    button.addEventListener('click', () => { selectedWorkspace = choice.workspace; $('#taskBarFolderName').textContent = choice.label; menu.classList.add('hidden'); $('#taskBarFolder').setAttribute('aria-expanded','false'); renderWorkspaceMenu(); });
+    button.addEventListener('click', () => { selectedWorkspace = choice.workspace; $('#composerWorkspaceName').textContent = choice.label; menu.classList.add('hidden'); $('#composerWorkspaceButton').setAttribute('aria-expanded','false'); renderWorkspaceMenu(); });
     list.append(button);
   }
 }
 function syncWorkspacePicker() {
   selectedWorkspace = String(currentTask?.workspace ?? selectedWorkspace);
-  $('#taskBarFolderName').textContent = workspaceLabel(selectedWorkspace);
+  $('#composerWorkspaceName').textContent = workspaceLabel(selectedWorkspace);
   const locked = !!currentTask?.id && !String(currentTask.id).startsWith('pending_');
   const hasConversation = !!currentTask?.messages?.length || [...pendingMessages.values()].some(pending => pending.taskId === currentTask?.id);
   $('#newTaskWorkspace').hidden = hasConversation;
-  if (hasConversation) { $('#workspaceChoiceMenu').classList.add('hidden'); $('#taskBarFolder').setAttribute('aria-expanded','false'); }
-  $('#taskBarFolder').disabled = locked;
-  $('#taskBarFolder').title = locked ? '当前任务工作区已锁定' : '选择工作区';
+  if (hasConversation) { $('#workspaceChoiceMenu').classList.add('hidden'); $('#composerWorkspaceButton').setAttribute('aria-expanded','false'); }
+  $('#composerWorkspaceButton').disabled = locked;
+  $('#composerWorkspaceButton').title = locked ? '当前任务工作区已锁定' : '选择工作区';
   renderWorkspaceMenu();
 }
-$('#workspaceChoiceMenu [data-workspace-choice="blank"]').addEventListener('click', () => { selectedWorkspace = ''; $('#taskBarFolderName').textContent = '不在工作区工作'; $('#workspaceChoiceMenu').classList.add('hidden'); $('#taskBarFolder').setAttribute('aria-expanded','false'); renderWorkspaceMenu(); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { $('#workspaceChoiceMenu').classList.add('hidden'); $('#taskBarFolder').setAttribute('aria-expanded','false'); } });
-$('#taskBarFolder').addEventListener('click', () => { const menu = $('#workspaceChoiceMenu'); const open = menu.classList.toggle('hidden'); $('#taskBarFolder').setAttribute('aria-expanded', String(!open)); if (!open) renderWorkspaceMenu(); });
-document.addEventListener('click', event => { if (!event.target.closest('#taskBarFolderWrap')) { $('#workspaceChoiceMenu')?.classList.add('hidden'); $('#taskBarFolder')?.setAttribute('aria-expanded','false'); } });
+$('#workspaceChoiceMenu [data-workspace-choice="blank"]').addEventListener('click', () => { selectedWorkspace = ''; $('#composerWorkspaceName').textContent = '不在工作区工作'; $('#workspaceChoiceMenu').classList.add('hidden'); $('#composerWorkspaceButton').setAttribute('aria-expanded','false'); renderWorkspaceMenu(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { $('#workspaceChoiceMenu').classList.add('hidden'); $('#composerWorkspaceButton').setAttribute('aria-expanded','false'); } });
+$('#composerWorkspaceButton').addEventListener('click', () => { const menu = $('#workspaceChoiceMenu'); const open = menu.classList.toggle('hidden'); $('#composerWorkspaceButton').setAttribute('aria-expanded', String(!open)); if (!open) renderWorkspaceMenu(); });
+document.addEventListener('click', event => { if (!event.target.closest('#composerWorkspacePicker')) { $('#workspaceChoiceMenu')?.classList.add('hidden'); $('#composerWorkspaceButton')?.setAttribute('aria-expanded','false'); } });
 composerInput.addEventListener('input', updateComposer);
 function renderModelControl() {
   const model = composerModels.find(model => model.key === selectedModelKey);

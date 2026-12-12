@@ -1,7 +1,7 @@
 'use strict';
 
 // Task-bar acceptance: Yanxi Code removed from the workspace-tools menu, the
-// "选择工作区" button carries the high-contrast empty state, and the task title
+// "选择工作区" button has no place in the toolbar, and the task title
 // opens the rename dialog on double click.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -47,26 +47,8 @@ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-task-bar-e2e-'));
     assert.deepEqual(labels, ['VS Code', '文件资源管理器', '终端']);
     await page.keyboard.press('Escape');
 
-    const emptyState = await page.evaluate(() => {
-      const button = document.querySelector('#taskBarFolder');
-      return {
-        hasClass: button.classList.contains('task-bar-folder-empty'),
-        background: getComputedStyle(button).backgroundColor,
-        color: getComputedStyle(button).color,
-        shadow: getComputedStyle(button).boxShadow
-      };
-    });
-    assert.equal(emptyState.hasClass, true, 'empty-state class must be applied without a workspace');
-    const accentRgb = await page.evaluate(() => {
-      const probe = document.createElement('span');
-      probe.style.background = 'var(--accent)';
-      document.body.append(probe);
-      const rgb = getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return rgb;
-    });
-    assert.equal(emptyState.background, accentRgb, `workspace button must use the theme accent, got ${emptyState.background}`);
-    assert.notEqual(emptyState.shadow, 'none');
+    assert.equal(await page.locator('#taskBar #composerWorkspaceButton, #taskBar #workspaceChoiceMenu').count(), 0);
+    assert.ok(await page.locator('#taskBarOpenFolder').isDisabled());
 
     await page.locator('#taskBarTitle').dblclick();
     await page.locator('#renameTaskModal:not(.hidden)').waitFor();
@@ -79,7 +61,7 @@ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-task-bar-e2e-'));
     await page.keyboard.press('Escape');
     await page.locator('#renameTaskModal').waitFor({ state: 'hidden' });
 
-    console.log(JSON.stringify({ ok: true, toolLabels: labels, emptyState, screenshotPath }));
+    console.log(JSON.stringify({ ok: true, toolLabels: labels, screenshotPath }));
   } finally {
     await application?.close().catch(() => {});
     fs.rmSync(userDataDir, { recursive: true, force: true });

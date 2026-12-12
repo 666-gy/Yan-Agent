@@ -27,7 +27,10 @@ function getSideChatSelection() {
 }
 
 function getSideChatReasoningMode() {
-  if (!REASONING_SPEED_UI[sideChatReasoningSpeed]) sideChatReasoningSpeed = getReasoningSpeedMode();
+  if (!REASONING_SPEED_ORDER.includes(sideChatReasoningSpeed)) {
+    const mode = getReasoningSpeedMode();
+    sideChatReasoningSpeed = mode === 'persistent' ? 'medium' : mode;
+  }
   return sideChatReasoningSpeed;
 }
 
@@ -148,7 +151,9 @@ function renderSideChatControls() {
   pill.title = `模型：${modelLabel} · 推理强度：${reasoningLabel}`;
   pill.setAttribute('aria-label', pill.title);
   const progress = Math.max(0, REASONING_SPEED_ORDER.indexOf(reasoning)) / (REASONING_SPEED_ORDER.length - 1);
+  renderReasoningSliderDots(sideChatElement('reasoningSpeedSliderShell'), REASONING_SPEED_ORDER);
   sideChatElement('reasoningSpeedSlider').value = String(progress * 100);
+  sideChatElement('reasoningSpeedSlider').setAttribute('aria-valuenow', String(progress * 100));
   sideChatElement('reasoningSpeedSlider').setAttribute('aria-valuetext', reasoningLabel);
   sideChatElement('reasoningSpeedSliderShell').style.setProperty('--speed-progress', String(progress));
   sideChatElement('reasoningSpeedSliderShell').dataset.mode = reasoning;

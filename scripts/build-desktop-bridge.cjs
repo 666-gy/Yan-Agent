@@ -1,5 +1,6 @@
 'use strict';
 require('./build-shell-job.cjs');
+require('./build-update-helper.cjs');
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');

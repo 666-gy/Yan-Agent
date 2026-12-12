@@ -34,11 +34,19 @@ fs.mkdirSync(screenshotDir, { recursive: true });
       && typeof createRunCtx === 'function'
       && document.querySelector('#agentPermissionPanel')
     ));
+    await page.locator('#yanStartupHello').waitFor({ state: 'detached', timeout: 5000 }).catch(async () => {
+      await page.evaluate(() => {
+        document.querySelector('#yanStartupHello')?.remove();
+        document.querySelector('#app')?.removeAttribute('inert');
+      });
+    });
     await page.setViewportSize({ width: 1536, height: 460 });
     await page.evaluate(() => applyTheme('light'));
 
-    const runContext = await page.evaluate(() => {
-      const sessionId = state.currentSession?.id || 'e2e-question-session';
+    await page.waitForFunction(() => window.__YAN_APP_READY__);
+    const runContext = await page.evaluate(async () => {
+      await loadSession((await api.createSession(true, '')).id);
+      const sessionId = state.currentSession.id;
       const runCtx = createRunCtx(sessionId, true, '');
       runCtx.openCodeHandledRequests = new Set();
       runCtx.activeAgentRun = { runId: runCtx.runId, status: 'working', timeline: [] };
@@ -95,7 +103,7 @@ fs.mkdirSync(screenshotDir, { recursive: true });
     assert.equal(await page.locator('#agentPermissionOnce').textContent(), '下一题');
     assert.equal(await page.locator('.agent-question-count').textContent(), '1/4');
     assert.equal(await page.locator('#agentQuestionHeaderPrev').getAttribute('aria-disabled'), 'true');
-    assert.equal(await page.locator('.agent-question-custom').getAttribute('placeholder'), '否，并告诉 Yan Agent 应该如何做不同');
+    assert.equal(await page.locator('.agent-question-custom').getAttribute('placeholder'), '输入其他回答');
     assert.equal(await page.locator('.agent-question-item').count(), 1);
     assert.equal(await page.locator('.agent-question-item input[type="radio"]').count(), 4);
     const optionViewport = await page.locator('#agentQuestionFields').evaluate(fields => {
@@ -133,13 +141,16 @@ fs.mkdirSync(screenshotDir, { recursive: true });
     await page.locator('.agent-question-custom').fill('混合部署');
     await page.locator('.agent-question-custom').press('Enter');
     assert.equal(await page.locator('.agent-question-count').textContent(), '4/4');
+    assert.equal(await page.evaluate(() => agentQuestionRequest.autoDecideTimer), 0);
+    await page.locator('#agentPermissionOnce').click();
+    assert.equal(await page.locator('.agent-question-error').innerText(), '请输入回答，或选择跳过。');
     await page.locator('.agent-question-custom').fill('保留现有 API 兼容性');
     const geometry = await page.locator('#agentPermissionPanel').evaluate(panel => {
       const panelRect = panel.getBoundingClientRect();
       const actionsRect = panel.querySelector('.agent-permission-actions').getBoundingClientRect();
       const composerRect = document.querySelector('#composer').getBoundingClientRect();
       const hostRect = document.querySelector('#chatMainColumn').getBoundingClientRect();
-      const toggleRect = panel.querySelector('#agentQuestionCustomToggle').getBoundingClientRect();
+      const submitRect = panel.querySelector('#agentPermissionOnce').getBoundingClientRect();
       const customField = panel.querySelector('#agentQuestionCustomField');
       const customRect = customField.getBoundingClientRect();
       const skipRect = panel.querySelector('#agentPermissionDeny').getBoundingClientRect();
@@ -160,13 +171,13 @@ fs.mkdirSync(screenshotDir, { recursive: true });
         composerTop: composerRect.top,
         composerLeft: composerRect.left,
         hostTop: hostRect.top,
-        customFillsGap: customRect.left > toggleRect.right && customRect.right < skipRect.left,
+        customFillsGap: customRect.right < submitRect.left && submitRect.right < skipRect.left,
         customIsPill: parseFloat(customStyle.borderTopLeftRadius) >= (customRect.height / 2) - 1,
-        toggleHeight: toggleRect.height,
+        submitHeight: submitRect.height,
         customHeight: customRect.height,
         skipHeight: skipRect.height,
-        footerChildrenInside: [toggleRect, customRect, skipRect].every(inside),
-        footerBottomClearance: Math.min(...[toggleRect, customRect, skipRect].map(rect => panelRect.bottom - rect.bottom)),
+        footerChildrenInside: [submitRect, customRect, skipRect].every(inside),
+        footerBottomClearance: Math.min(...[submitRect, customRect, skipRect].map(rect => panelRect.bottom - rect.bottom)),
         actionsInsidePanel: actionsRect.bottom <= panelRect.bottom + 1,
         panelInsideViewport: panelRect.top >= 0 && panelRect.bottom <= window.innerHeight + 1,
         optionsUseFlex: getComputedStyle(panel.querySelector('.agent-question-options') || panel.querySelector('.agent-question-item')).display === 'flex'
@@ -181,7 +192,7 @@ fs.mkdirSync(screenshotDir, { recursive: true });
     assert.ok(Math.abs(geometry.panelLeft - geometry.composerLeft) <= 2, JSON.stringify(geometry));
     assert.equal(geometry.customFillsGap, true, JSON.stringify(geometry));
     assert.equal(geometry.customIsPill, true, JSON.stringify(geometry));
-    assert.equal(geometry.toggleHeight, 28, JSON.stringify(geometry));
+    assert.equal(geometry.submitHeight, 28, JSON.stringify(geometry));
     assert.equal(geometry.customHeight, 28, JSON.stringify(geometry));
     assert.equal(geometry.skipHeight, 28, JSON.stringify(geometry));
     assert.equal(geometry.footerChildrenInside, true, JSON.stringify(geometry));

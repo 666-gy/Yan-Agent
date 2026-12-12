@@ -32,6 +32,7 @@ window.YanCodeReview = (() => {
     const wasActive = app.classList.contains('panel-composer-mode');
     if (!active && wasActive) composerMode = browserFocusComposerMode;
     app.classList.toggle('panel-composer-mode', active);
+    syncBrowserFocusComposerAvailability();
     if (currentMainPage === 'code-review') $('#pageChat').classList.toggle('hidden', !active);
     if (active) {
       syncBrowserFocusComposerAvailability();

@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, '..');
 const vendor = path.join(root, 'vendor', 'opencode-v2');
 const manifest = require('../vendor/opencode-v2/runtime.json');
 const work = path.join(root, '.kernel-build');
-const source = path.join(work, 'source');
+const source = path.join(work, 'source-' + manifest.version);
 const destination = path.join(vendor, 'node-runtime');
 const registry = 'https://registry.npmjs.org';
 
@@ -48,7 +48,7 @@ async function main() {
   run(process.execPath, [npm, 'ci', '--prefix', vendor, '--ignore-scripts', '--no-audit', '--no-fund', `--registry=${registry}`]);
   if (!process.argv.includes('--rebuild') && fs.existsSync(destination)) {
     verify(destination);
-    console.log('Verified existing OpenCode 2.0.27 / Node 26.4.0 runtime.');
+    console.log(`Verified existing OpenCode ${manifest.version} / Node ${manifest.nodeVersion} runtime.`);
     return;
   }
 
@@ -60,7 +60,7 @@ async function main() {
   }
   run(process.execPath, [npm, 'ci', '--prefix', tools, '--ignore-scripts', '--no-audit', '--no-fund', `--registry=${registry}`]);
   if (!fs.existsSync(source)) {
-    run('git', ['clone', '--depth', '1', '--branch', 'v2.0.27', 'https://github.com/anomalyco/opencode.git', source]);
+    run('git', ['clone', '--depth', '1', '--branch', `v${manifest.version}`, 'https://github.com/anomalyco/opencode.git', source]);
   }
   if (git(['rev-parse', 'HEAD']) !== manifest.sourceCommit) throw new Error('Wrong OpenCode source commit');
   const patches = (manifest.patches || []).map(patch => {
@@ -100,23 +100,37 @@ async function main() {
   fs.writeFileSync(emptyApp, Buffer.from([2, 0, 0, 0, 123, 125]));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(OPENCODE_|NODE_OPTIONS$|NODE_PATH$|NODE_BIN$|ELECTRON_RUN_AS_NODE$)/i.test(key)));
-  run(bun, ['packages/cli/script/build-node.ts', '--bundle-only', '--skip-install', '--target=windows-x64', `--app-archive=${emptyApp}`], source,
-    { ...env, OPENCODE_VERSION: manifest.version, OPENCODE_CHANNEL: 'latest', NODE_BIN: node });
+  run(bun, ['packages/cli/script/build-node.ts', '--bundle-only', '--skip-install'], source,
+    { ...env, OPENCODE_TARGET: 'windows-x64', OPENCODE_APP_ARCHIVE: emptyApp,
+      OPENCODE_VERSION: manifest.version, OPENCODE_CHANNEL: 'latest', NODE_BIN: node });
 
-  const staged = path.join(work, 'node-runtime-staged');
-  // Only clear this known build output, never user data or source directories.
-  fs.rmSync(staged, { recursive: true, force: true });
-  fs.mkdirSync(staged);
-  fs.copyFileSync(node, path.join(staged, 'node.exe'));
-  fs.copyFileSync(path.join(work, archiveName, 'LICENSE'), path.join(staged, 'NODE-LICENSE'));
-  const bundle = path.join(source, 'packages', 'cli', 'dist-node');
-  fs.copyFileSync(path.join(bundle, 'opencode.mjs'), path.join(staged, 'opencode.mjs'));
-  fs.cpSync(path.join(bundle, 'assets'), path.join(staged, 'assets'), { recursive: true });
-  verify(staged); // Do not silently bless a different build or overwrite the pinned hashes.
-  fs.mkdirSync(destination, { recursive: true });
-  fs.cpSync(staged, destination, { recursive: true });
-  verify(destination);
-  console.log('Installed verified OpenCode 2.0.27 / Node 26.4.0 runtime; no Bun runtime dependency.');
+  // Keep the previous installation intact until every replacement file verifies.
+  // Sibling directories also keep Windows renames on the same volume.
+  const swap = fs.mkdtempSync(path.join(vendor, '.runtime-install-'));
+  const staged = path.join(swap, 'new');
+  const previous = path.join(swap, 'previous');
+  try {
+    fs.mkdirSync(staged);
+    fs.copyFileSync(node, path.join(staged, 'node.exe'));
+    fs.copyFileSync(path.join(work, archiveName, 'LICENSE'), path.join(staged, 'NODE-LICENSE'));
+    const bundle = path.join(source, 'packages', 'cli', 'dist-node');
+    fs.copyFileSync(path.join(bundle, 'opencode.mjs'), path.join(staged, 'opencode.mjs'));
+    fs.cpSync(path.join(bundle, 'assets'), path.join(staged, 'assets'), { recursive: true });
+    verify(staged);
+    if (fs.existsSync(destination)) fs.renameSync(destination, previous);
+    try {
+      fs.renameSync(staged, destination);
+    } catch (error) {
+      if (fs.existsSync(previous)) fs.renameSync(previous, destination);
+      throw error;
+    }
+  } finally {
+    // Retain the backup if Windows also blocked restoration.
+    if (fs.existsSync(destination) || !fs.existsSync(previous)) {
+      fs.rmSync(swap, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+  console.log(`Installed verified OpenCode ${manifest.version} / Node ${manifest.nodeVersion} runtime.`);
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

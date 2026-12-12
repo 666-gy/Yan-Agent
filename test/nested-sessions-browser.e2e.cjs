@@ -1,11 +1,11 @@
 'use strict';
 // Regression: a nested child run must be able to drive the built-in browser in
-// its own window. The browser bridge used to send every agent command to the
-// main window, and browser-lifecycle rejected child-hosted webviews.
+// the outer side panel while retaining the child execution scope.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
+process.env.PW_CHROMIUM_ATTACH_TO_OTHER = '1';
 const { _electron } = require('playwright');
 const appRoot = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-nested-browser-'));
@@ -38,6 +38,7 @@ const modelServer = http.createServer(async (req, res) => {
   const openTool = tools.find(tool => tool.function?.name?.endsWith('open_builtin_browser'));
   const screenshotTool = tools.find(tool => tool.function?.name?.endsWith('browser_screenshot'));
   const last = body.messages.at(-1);
+  console.log('FIXTURE', sessionId === parentId ? 'parent' : 'child', tools.map(t=>t.function?.name), stages.get(sessionId));
   const reply = (content, toolCall) => {
     if (res.destroyed) return;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -51,8 +52,12 @@ const modelServer = http.createServer(async (req, res) => {
     }
     res.end('data: [DONE]\n\n');
   };
+  if (sessionId && !nestedTool && !openTool && tools.some(t => t.function?.name === 'yan_session_connect')) {
+    reply('', { name: 'yan_session_connect', arguments: '{}' }); return;
+  }
   if (sessionId === parentId) {
-    if (nestedTool && !body.messages.some(message => message.role === 'tool')) {
+    if (nestedTool && !stages.has(parentId)) {
+      stages.set(parentId, 1);
       reply('', { name: nestedTool.function.name, arguments: JSON.stringify({
         operation: 'dispatch', task_id: taskId, request_key: 'browser_probe',
         tasks: [{ title: '浏览器子会话', prompt: 'BROWSER_CHILD 请打开本地页面并截图。' }]
@@ -112,18 +117,14 @@ const modelServer = http.createServer(async (req, res) => {
     await page.locator('#composerInput').fill('NESTED_BROWSER_PARENT 请派发一个浏览器子会话。');
     await page.locator('#sendBtn').click();
 
-    let child;
-    for (let index = 0; index < 300; index++) {
-      child = app.windows().find(window => window.url().includes('index.html?nestedSession='));
-      if (child) break;
-      await delay(100);
-    }
-    assert.ok(child, 'child window must open');
+    await page.locator('#messages .agent-nested-session-status').first().waitFor();
+    const arrived = app.context().waitForEvent('page');
+    await page.locator('#messages .agent-nested-session-status').first().click();
+    const child = await arrived;
     child.on('pageerror', error => errors.push('child:' + error.message));
-    await child.waitForFunction(() => window.__YAN_APP_READY__ && state.currentSession?.id === api.nestedWindowSessionId);
+    await child.waitForFunction(() => window.__YAN_APP_READY__ && state.currentSession?.id === api.nestedPanelSessionId);
     await child.locator('#nestedStartGate').waitFor({ state: 'visible' });
     assert.match(await child.locator('#nestedStartGate').innerText(), /子会话开始前你可以继续选择模型/);
-    await child.screenshot({ path: path.join(appRoot, '.yanagent', 'evidence', 'nested-start-gate.png') });
     await child.locator('#nestedStartConfirm').click();
 
     const until = async (check, label) => {
@@ -157,12 +158,16 @@ const modelServer = http.createServer(async (req, res) => {
       return { tabs: document.querySelectorAll('[data-rs-tab-type="browser"]').length, results };
     });
     const mainTabs = await page.evaluate(() => document.querySelectorAll('[data-rs-tab-type="browser"]').length);
-    assert.ok(result.tabs > 0, 'child window must own the browser tab');
-    assert.equal(mainTabs, 0, 'main window must not own the child browser tab');
+    assert.equal(result.tabs, 0, 'child must not contain another side panel');
+    assert.ok(mainTabs > 0, 'outer panel must show the child browser tab');
+    assert.equal(await page.locator('[data-rs-tab-type="nested-session"]').count(), 1);
+    assert.equal(await page.evaluate(() => state.currentSession.id), parentId);
+    const childId = await child.evaluate(() => state.currentSession.id);
+    assert.ok(await page.evaluate(id => openRightSidebarTabs.some(t => t.type === 'browser' && t.agentSessionId === id), childId), 'execution scope stays child-owned');
     assert.ok(result.results.some(entry => entry.name.includes('open_builtin_browser') && entry.ok === true), 'browser open must succeed');
     assert.ok(result.results.some(entry => entry.name.includes('browser_screenshot') && entry.ok === true), 'browser screenshot must succeed');
     assert.deepEqual(errors, []);
-    console.log('PASS nested child browser: child-owned tab, open + screenshot succeed, main window untouched');
+    console.log('PASS nested child browser: outer-panel browser tab, isolated child execution scope, open + screenshot succeed');
   } finally {
     await app?.close();
     pageServer.closeAllConnections();

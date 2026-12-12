@@ -1,5 +1,5 @@
 /* Browser-style error document; retain Yan's original error glyph. */
-.browser-error-state { position:absolute; z-index:6; inset:47px 0 15px; display:flex; align-items:flex-start; justify-content:center; padding:clamp(32px, 10vh, 96px) 10% 32px; overflow:auto; background:var(--bg); color:var(--text); }
+.browser-error-state { position:absolute; z-index:6; inset:47px 0 0; display:flex; align-items:flex-start; justify-content:center; padding:clamp(32px, 10vh, 96px) 10% 32px; overflow:auto; background:var(--bg); color:var(--text); }
 .browser-error-state[hidden] { display:none; }
 .browser-error-card { display:flex; flex-direction:column; align-items:flex-start; width:100%; max-width:600px; text-align:left; }
 .browser-error-icon { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; margin-bottom:28px; color:var(--danger); flex-shrink:0; }

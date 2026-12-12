@@ -88,6 +88,9 @@ remain applicable to the bundled SVG paths.
 
 ### Lucide
 
+The Code-Mode settings and Agent message icons use Lucide's `grip` icon
+under the license below.
+
 The Review and Research icons are adapted from Lucide (`bug` and
 `book-open-text`), copyright 2026 Lucide Icons and Contributors, under the ISC
 License. Source: https://github.com/lucide-icons/lucide

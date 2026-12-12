@@ -2,12 +2,25 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
-const { waitForMcp } = require('../lib/kernel-v2/mcp-readiness');
+const { waitForMcp, waitForRegisteredMcpTools } = require('../lib/kernel-v2/mcp-readiness');
 const { translateConfig } = require('../lib/kernel-v2/config');
 const { OpenCodeV2Adapter } = require('../lib/kernel-v2/adapter');
 const { buildOpenCodeConfig } = require('../lib/kernel-policy');
 const staging = require('../lib/provider-staging');
 const config = { mcp: { servers: { yan_browser: {}, optional: { disabled: true } } } };
+
+test('activation waits for the first complete registered catalog including removals', async () => {
+  const server = 'plugin';
+  const versions = [[], ['old'], ['old', 'new'], ['new']];
+  let index = 0;
+  const ctx = { tool: { list: async () => [
+    ...versions[index++].map(id => ({ id, options: { mcpServer: server } })),
+    { id: 'other_tool', options: { mcpServer: 'other' } }
+  ] } };
+  const tools = await waitForRegisteredMcpTools(ctx, server, ['new'], undefined, { exact: true });
+  assert.deepEqual(tools.map(tool => tool.id), ['new']);
+  assert.equal(index, versions.length);
+});
 
 test('MCP barrier waits for pending catalogs, skips deferred servers and fails honestly', async () => {
   let reads = 0;

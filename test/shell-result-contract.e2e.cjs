@@ -27,14 +27,16 @@ async function probe(label, payload, invalid = false) {
     const result = await start(config); adapter.transport.child?.stderr.on('data', c => diagnostics.push(String(c))); return result;
   };
   const bridge = http.createServer((req, res) => { let raw = ''; req.on('data', c => raw += c); req.on('end', () => {
-    bridgeCalls.push(JSON.parse(raw)); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(payload));
+    if (req.url === '/execute') bridgeCalls.push(JSON.parse(raw));
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(payload));
   }); });
   const provider = http.createServer((req, res) => { let raw = ''; req.on('data', c => raw += c); req.on('end', () => {
     const body = JSON.parse(raw); requests.push(body);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     if (body.tools?.length && !requests.some((r, i) => i < requests.length - 1 && r.tools?.length)) {
-      send({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_shell', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'node -v' }) } }] }); send({}, 'tool_calls');
+      const name = invalid ? 'shell' : 'bash';
+      send({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_shell', type: 'function', function: { name, arguments: JSON.stringify({ command: 'node -v' }) } }] }); send({}, 'tool_calls');
     } else { send({ role: 'assistant', content: 'CONTRACT_FINISHED' }); send({}, 'stop'); }
     res.end('data: [DONE]\n\n');
   }); });
@@ -52,8 +54,20 @@ async function probe(label, payload, invalid = false) {
     });
   } catch (e) { failure = e.stack; }
   finally { clearTimeout(guard); await adapter.close(); bridge.closeAllConnections(); provider.closeAllConnections(); await Promise.all([new Promise(r => bridge.close(r)), new Promise(r => provider.close(r))]); }
-  const db = new DatabaseSync(path.join(root, 'opencode-runtime-v2/data/opencode/opencode.db'), { readOnly: true });
-  const parts = db.prepare('select data from session_message').all().flatMap(r => JSON.parse(r.data).content || []).filter(p => p.type === 'tool'); db.close();
+  // Inspect a stopped database with its WAL. SQLite recreates its transient
+  // shared memory on the copy without racing Windows' release of the original.
+  const database = path.join(root, 'opencode-runtime-v2/data/opencode/opencode.db');
+  const copy = path.join(root, 'inspection.db');
+  fs.copyFileSync(database, copy);
+  if (fs.existsSync(database + '-wal')) fs.copyFileSync(database + '-wal', copy + '-wal');
+  const db = new DatabaseSync(copy);
+  let parts;
+  try {
+    const split = db.prepare("SELECT data FROM session_part WHERE type = 'tool' ORDER BY message_id, ordinal").all();
+    const inline = db.prepare("SELECT data FROM session_message WHERE type = 'assistant'").all();
+    parts = [...split.map(row => JSON.parse(row.data)), ...inline.flatMap(row => JSON.parse(row.data).content || [])]
+      .filter(part => part.type === 'tool');
+  } finally { db.close(); }
   const summary = { label, root, payload, failure, status: result?.status, calls: bridgeCalls.length, parts, diagnostics, modelToolResults: requests.flatMap(r => (r.messages || []).filter(m => m.role === 'tool')), eventTypes: [...new Set(events.map(e => e.type))] };
   fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(summary, null, 2));
   if (invalid) {

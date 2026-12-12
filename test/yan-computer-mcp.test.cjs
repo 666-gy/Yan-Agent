@@ -10,6 +10,8 @@ const { createPluginStore } = require('../lib/plugins/store');
 const { createPluginCatalog } = require('../lib/plugins/catalog');
 const { ensureInstalled, PLUGIN_ID } = require('../lib/plugins/computer-use');
 const { resolveSelectedPlugins } = require('../lib/plugins/selection');
+const runtime = require('../lib/kernel-v2/runtime');
+const runtimePaths = runtime.runtimePaths(path.resolve(__dirname, '..'), os.tmpdir());
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=';
 
 function fixture(t, imageInput) {
@@ -35,7 +37,6 @@ test('text-only screenshots retain native capture state and reuse existing read_
   const f = fixture(t, false);
   const tools = await f.adapter.tools();
   assert.ok(tools.some(tool => tool.name === 'click'));
-  assert.ok(!tools.some(tool => tool.name === 'install_extension'));
   const args = { pid: 123, window_id: 456, include_screenshot: true };
   const result = await f.adapter.call(1, 'get_window_state', args);
   assert.deepEqual(f.calls[0].params.arguments, args);
@@ -45,7 +46,29 @@ test('text-only screenshots retain native capture state and reuse existing read_
   const file = result.structuredContent.screenshot_paths[0];
   assert.ok(path.isAbsolute(file));
   assert.deepEqual(fs.readFileSync(file), Buffer.from(png, 'base64'));
-  await assert.rejects(f.adapter.call(2, 'install_extension', {}), /Unsupported/);
+});
+
+test('computer tools follow the connected driver catalog and refuse unpublished names before acquiring input', async t => {
+  const f = fixture(t, false);
+  const upstream = ['run_steps', 'run_script', 'install_extension', 'future_driver_tool'].map(name => ({
+    name, description: name, annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] }
+  }));
+  upstream[0].description = 'Native workflow instructions. '.repeat(150) + 'Final argument convention.';
+  f.client.start = async () => upstream;
+  let acquisitions = 0;
+  const adapter = createComputerAdapter({ client: f.client, imageDir: f.dir,
+    createLease: () => ({ acquire: async () => { acquisitions++; } }) });
+  await assert.rejects(adapter.call(1, 'click', {}), /Unsupported computer tool: click/);
+  assert.equal(acquisitions, 0);
+  assert.deepEqual(f.calls, []);
+  const listed = await adapter.tools();
+  assert.deepEqual(listed.map(t => t.name), upstream.map(t => t.name));
+  assert.equal(listed[0].description, upstream[0].description);
+  assert.deepEqual(listed.at(-1).inputSchema, upstream.at(-1).inputSchema);
+  assert.deepEqual(listed.at(-1).annotations, upstream.at(-1).annotations);
+  await adapter.call(2, 'future_driver_tool', { value: 'native argument' });
+  assert.deepEqual(f.calls[0].params, { name: 'future_driver_tool', arguments: { value: 'native argument' } });
 });
 
 test('multimodal screenshot bytes pass through without a visual backend call', async t => {
@@ -93,7 +116,7 @@ test('plugin capability comes from the same user setting as provider image modal
     assert.equal(new URL(config.plugin[0]).searchParams.get('yanComputerImageInput'), String(supported));
     assert.equal(config.provider.deepseek.models['deepseek-text-name'].modalities.input.includes('image'), supported);
     const native = require('../lib/kernel-v2/config').translateConfig(config);
-    const env = require('../lib/kernel-v2/runtime').environment({}, '', native, { YAN_COMPUTER_IMAGE_INPUT: String(!supported) });
+    const env = runtime.environment(runtimePaths, '', native, { YAN_COMPUTER_IMAGE_INPUT: String(!supported) });
     assert.equal(env.YAN_COMPUTER_IMAGE_INPUT, String(supported));
   }
 });
@@ -101,7 +124,7 @@ test('plugin capability comes from the same user setting as provider image modal
 test('V2 image declarations reach screenshot blocks including vision alias and model changes', async t => {
   for (const capabilities of [{ imageInput: true }, { vision: true }, { imageInput: false }]) {
     const config = require('../lib/kernel-v2/config').translateConfig(buildOpenCodeConfig({ providerId: 'custom', modelId: 'family/model', capabilities }));
-    const env = require('../lib/kernel-v2/runtime').environment({}, '', config, { YAN_COMPUTER_IMAGE_INPUT: 'true' });
+    const env = runtime.environment(runtimePaths, '', config, { YAN_COMPUTER_IMAGE_INPUT: 'true' });
     const supported = !!(capabilities.imageInput || capabilities.vision);
     const f = fixture(t, env.YAN_COMPUTER_IMAGE_INPUT === 'true');
     const result = await f.adapter.call(1, 'get_window_state', { pid: 1 });

@@ -37,7 +37,8 @@
         if (state === 'busy') return;
         if (state === 'ready') {
           button.disabled = true;
-          try { await install(); } catch (error) { button.disabled = false; onError(error); }
+          button.textContent = '正在更新，即将重启';
+          try { await install(); } catch (error) { button.disabled = false; button.textContent = '重试安装并重启'; onError(error); }
           return;
         }
         state = 'busy'; button.disabled = true; button.textContent = '正在下载更新'; progress.hidden = false;

@@ -43,6 +43,20 @@ for (const host of ['codex', 'claude']) test(`${host}: warn then opt-in import w
   assert.equal(contributions.skills.length, 1);
   assert.match(fs.readFileSync(path.join(result.path, contributions.skills[0].path), 'utf8'), /Use this skill/);
 });
+test('Claude imports the default MCP file and all configured sources in declaration order', async t => {
+  const { workspace, source, store } = fixture(t, 'claude');
+  const file = path.join(source, '.claude-plugin/plugin.json');
+  const upstream = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const original = upstream.mcpServers;
+  fs.writeFileSync(path.join(source, '.mcp.json'), JSON.stringify({ mcpServers: original }));
+  fs.writeFileSync(path.join(source, 'extra.json'), JSON.stringify({ extra: { command: 'node' }, remote: { url: 'https://second.example/mcp' } }));
+  upstream.mcpServers = ['./extra.json', { remote: { url: 'https://final.example/mcp' } }];
+  fs.writeFileSync(file, JSON.stringify(upstream));
+  await installPackage({ source_directory: source, allow_compatibility: true }, { workspace }, store);
+  const servers = store.manifest(store.get('third-party')).mcpServers;
+  assert.deepEqual(servers.map(s => s.id), ['service', 'remote', 'extra']);
+  assert.equal(servers[1].url, 'https://final.example/mcp');
+});
 test('native third-party installs directly, unknown formats return adaptation guidance', async t => {
   const { workspace, source, store } = fixture(t, 'codex');
   fs.unlinkSync(path.join(source, '.codex-plugin/plugin.json'));

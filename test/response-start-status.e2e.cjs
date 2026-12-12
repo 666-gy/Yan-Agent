@@ -9,6 +9,31 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-response-status-'));
     app = await _electron.launch({ executablePath: require('electron'), args: [path.resolve(__dirname, '..')], env: { ...process.env, YAN_E2E_MODE: '1', YAN_E2E_USER_DATA_DIR: root } });
     const page = await app.firstWindow();
     await page.waitForFunction(() => window.__YAN_APP_READY__);
+    await page.evaluate(async () => {
+      window.YanStartupHello?.skip();
+      if (!state.currentSession) await newSession();
+      clearMessages(); setEmptyState(false);
+      const body = appendMessage('assistant', '').querySelector('.msg-body');
+      body.id = 'retry-only-run';
+      const ctx = createRunCtx('retry-only', false, '');
+      initOpenCodeRunState(ctx);
+      window.emitRetryFixtureEvent = event => {
+        applyOpenCodeEvent(ctx, event, { deferEffects: true });
+        renderAgentRunBody(body, ctx.activeAgentRun);
+      };
+      window.emitRetryFixtureEvent({ type: 'session.status', properties: { status: { type: 'retry', attempt: 1, message: 'Service busy' } } });
+    });
+    const retryRun = page.locator('#retry-only-run');
+    const firstRetry = retryRun.getByText('模型请求重试 1：Service busy', { exact: true });
+    await firstRetry.click();
+    assert.ok(await firstRetry.isVisible(), 'clicking the only retry must keep its reason visible');
+    await page.evaluate(() => window.emitRetryFixtureEvent({ type: 'session.status', properties: { status: { type: 'retry', attempt: 2, message: 'Still busy' } } }));
+    const nextRetry = retryRun.getByText('模型请求重试 2：Still busy', { exact: true });
+    assert.ok(await nextRetry.isVisible());
+    assert.equal(await retryRun.locator('.run-status-label').innerText(), 'Yan Agent is starting up');
+    await page.evaluate(() => window.emitRetryFixtureEvent({ type: 'message.part.updated', properties: { part: { id: 'answer', type: 'text', text: 'Reply arrived' } } }));
+    assert.ok(await retryRun.getByText('Reply arrived', { exact: true }).isVisible());
+    assert.equal(await retryRun.locator('.run-status-label').innerText(), '用时');
     const checks = await page.evaluate(() => {
       const responseChecks = ['reasoning', 'tool', 'subagent'].map(kind => {
         const ctx = createRunCtx(`response-${kind}`, false, 'C:\\yan-review-test');

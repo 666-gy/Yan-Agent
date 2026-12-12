@@ -51,7 +51,7 @@ test('real V2: private authenticated process, concurrent start, persisted sessio
   fs.writeFileSync(path.join(dataDir, 'opencode.json'), JSON.stringify({ model: 'isolation/must-not-load' }));
   try {
     const [first, concurrent] = await Promise.all([sidecar.start(config), sidecar.start(config)]);
-    assert.equal(first.version, '2.0.27');
+    assert.equal(first.version, '2.4.2');
     assert.equal(first.pid, concurrent.pid);
     assert.equal(first.runtimeRoot, path.join(dataDir, 'opencode-runtime-v2'));
     assert.equal((await fetch(`${first.url}/api/info`)).status, 401);

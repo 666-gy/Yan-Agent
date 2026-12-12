@@ -89,6 +89,26 @@ test('cancellation stays pending while the main process still tracks a run', asy
   assert.deepEqual(releases, [['run', 'run_cancelled']]);
 });
 
+test('a Core timeout cannot release a live run and stale cancel cannot stop its successor', async () => {
+  const active = new Map([['old', { yanSessionId: 'chat' }]]);
+  const completed = { status: 'interrupted', text: 'partial' };
+  const shellStops = [];
+  const invoke = register({
+    openCodeActiveRuns: active, openCodeRunAdmissions: new Map(), getCurrentSidecar: () => null,
+    getYanCore: () => ({ getTurn: () => ({ status: 'aborted' }) }),
+    recovery: { openCodeRunReconcile: new Map([['old', { completed }]]) },
+    runContext: { backgroundBash: { cancelSession: id => shellStops.push(id) } }
+  });
+  const pending = await invoke('opencode:run-settlement', 'old');
+  assert.equal(pending.settled, false);
+  assert.equal(pending.completed, null);
+  active.delete('old');
+  active.set('new', { yanSessionId: 'chat' });
+  assert.deepEqual((await invoke('opencode:run-settlement', 'old')).completed, completed);
+  assert.equal((await invoke('opencode:cancel-run', 'old')).settled, true);
+  assert.deepEqual(shellStops, []);
+});
+
 test('background utility cancellation is not attributed to a user action', async () => {
   for (const utility of [true, false]) {
     const reasons = [];

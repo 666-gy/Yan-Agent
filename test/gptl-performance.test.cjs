@@ -35,6 +35,40 @@ test('cache diagnostics hash full schemas, expose no prompt contents, and distin
   assert.notEqual(first.schemaHash, diagnostics.gptlCacheFingerprint({ ...body, tools: [{ name: 'read', parameters: { type: 'string' } }] }).schemaHash);
   assert.doesNotMatch(JSON.stringify(first), /PRIVATE_TEXT/);
 });
+
+test('Chat discovery round-trips generated calls and keeps forced native tools, collisions and Responses executable', async () => {
+  const catalog = { yan_web: ['yan_web_fetch'] };
+  const tool = name => ({ type: 'function', name, inputSchema: { type: 'object', properties: {} } });
+  const prompt = [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }];
+  const dispatch = 'yan_call_connected_tool';
+  const tools = ['yan_web_connect', 'yan_web_fetch', 'other'].map(tool);
+  const wires = [];
+  const provider = providerModule.createYanGptlProvider({ baseURL: 'https://relay.invalid/v1', apiKey: 'local',
+    apiFormat: 'openai', yanChatToolDiscovery: catalog,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body); wires.push(body);
+      return Response.json({ id: 'c', model: body.model, choices: [{ index: 0, finish_reason: 'tool_calls', message: {
+        role: 'assistant', tool_calls: [{ id: 'live', type: 'function', function: { name: dispatch,
+          arguments: JSON.stringify({ name: 'yan_web_fetch', arguments: { query: 'sample' } }) } }] } }] });
+    } });
+  const chat = provider('gpt-6.2-astra');
+  const result = await chat.doGenerate({ tools, prompt });
+  const call = result.content.find(part => part.type === 'tool-call');
+  assert.equal(call.toolName, 'yan_web_fetch'); assert.equal(call.toolCallId, 'live');
+  assert.deepEqual(JSON.parse(call.input), { query: 'sample' });
+  assert.equal(wires[0].tools.some(t => t.function.name === 'yan_web_fetch'), false);
+  for (const params of [{ toolChoice: { type: 'tool', toolName: 'yan_web_fetch' } }, { tools: [...tools, tool(dispatch)] }]) {
+    await chat.doGenerate({ prompt, tools, ...params });
+    assert.ok(wires.at(-1).tools.some(t => t.function.name === 'yan_web_fetch'));
+  }
+  const responses = providerModule.createYanGptlProvider({ baseURL: 'https://relay.invalid/v1', apiKey: 'local',
+    apiFormat: 'responses', yanChatToolDiscovery: catalog, fetch: async (_url, init) => {
+      const body = JSON.parse(init.body); wires.push(body);
+      return Response.json({ id: 'r', model: body.model, created_at: 1, output: [] });
+    } });
+  await responses('gpt-6.2-astra').doGenerate({ tools, prompt });
+  assert.deepEqual(wires.at(-1).tools.map(t => t.name).sort(), tools.map(t => t.name).sort());
+});
 test('phase timing and cache usage finish once and never include stream payload', () => {
   const records = [];
   let time = 0;
@@ -49,6 +83,39 @@ test('phase timing and cache usage finish once and never include stream payload'
   assert.equal(records[0].firstToolArgumentsCompleteMs, 30);
   assert.equal(records[0].cacheHitRate, 0.8);
   assert.doesNotMatch(JSON.stringify(records), /PRIVATE_CODE/);
+});
+
+test('Chat replays disconnected tools consistently and resolves interleaved streamed call IDs independently', async () => {
+  const { gptlChatTools } = await import('../lib/gptl-chat-tools.mjs');
+  const names = ['yan_web_fetch', 'yan_web_download_file'];
+  const catalog = { yan_web: names };
+  const tool = name => ({ type: 'function', name, inputSchema: {} });
+  const dispatch = 'yan_call_connected_tool';
+  const prompt = [{ role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'old', toolName: names[0],
+    input: { id: 1 } }] }];
+  const active = gptlChatTools({ tools: ['yan_web_connect', ...names].map(tool), prompt }, catalog);
+  const idle = gptlChatTools({ tools: [tool('yan_web_connect')], prompt }, catalog);
+  assert.deepEqual(idle.options, active.options);
+  const final = i => ({ type: 'tool-call', toolCallId: String(i), toolName: dispatch,
+    input: JSON.stringify({ name: names[i], arguments: { id: i } }) });
+  assert.equal(idle.restore(final(0)).toolName, dispatch);
+  const source = new ReadableStream({ start(c) {
+    for (const i of [0, 1]) {
+      c.enqueue({ type: 'tool-input-start', id: String(i), toolName: dispatch });
+      c.enqueue({ type: 'tool-input-delta', id: String(i), delta: '{"name":' });
+    }
+    c.enqueue({ type: 'text-delta', id: 'text', delta: 'still streaming' });
+    for (const i of [1, 0]) { c.enqueue({ type: 'tool-input-end', id: String(i) }); c.enqueue(final(i)); }
+    c.close();
+  } });
+  const parts = []; for await (const part of active.restoreStream(source)) parts.push(part);
+  assert.equal(parts[0].type, 'text-delta');
+  for (const i of [0, 1]) {
+    const events = parts.filter(part => (part.id ?? part.toolCallId) === String(i));
+    assert.deepEqual(events.map(part => part.type), ['tool-input-start', 'tool-input-delta', 'tool-input-end', 'tool-call']);
+    assert.equal(events[0].toolName, names[i]); assert.equal(events[3].toolName, names[i]);
+    assert.deepEqual(JSON.parse(events[1].delta), { id: i });
+  }
 });
 test('shaping accepts all header forms without mutating caller headers', async () => {
   for (const headers of [new Headers({ 'content-length': '1', 'x-test': 'keep' }), [['Content-Length', '1'], ['x-test', 'keep']], { 'CONTENT-LENGTH': '1', 'x-test': 'keep' }]) {

@@ -80,7 +80,24 @@ const server = http.createServer(async (req, res) => {
     assert.equal(await page.evaluate(async () => (await api.getScheduledTask(window.__scheduledId)).lastRunStatus), 'error');
     await runFromMenu();
     assert.equal(await page.evaluate(async () => (await api.getScheduledTask(window.__scheduledId)).lastRunStatus), 'success');
-    console.log('PASS: creation -> menu execution -> concurrent slow suggestion -> same-day failure/retry through the real Electron/kernel path');
+    const next = new Date(Math.ceil((Date.now() + 3000) / 60000) * 60000);
+    const automatic = await page.evaluate(async ({ hour, minute }) => {
+      const previous = await api.getScheduledTask(window.__scheduledId);
+      return api.createScheduledTask({ description: 'OC timed delivery fixture', modelSelection: previous.modelSelection,
+        newTaskEachRun: true, frequency: 'daily', hour, minute });
+    }, { hour: next.getHours(), minute: next.getMinutes() });
+    let saved;
+    do {
+      saved = await page.evaluate(id => api.getScheduledTask(id), automatic.id);
+      if (['success', 'error'].includes(saved.lastRunStatus)) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    } while (Date.now() < next.getTime() + 25000);
+    assert.equal(saved.lastRunStatus, 'success', JSON.stringify(saved));
+    assert.equal(saved.lastRunAt, next.getTime());
+    const timed = requests.filter(body => JSON.stringify(body.messages).includes('OC timed delivery fixture'));
+    assert.equal(timed.length, 1, 'one native cron occurrence starts one desktop model request');
+    assert.equal(timed[0].model, 'fixture');
+    console.log('PASS real Electron/kernel: native cron delivery, menu execution, concurrent suggestion and same-day retry');
   } finally {
     releaseSuggestion?.();
     await app?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));

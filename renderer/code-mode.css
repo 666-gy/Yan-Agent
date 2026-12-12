@@ -1,0 +1,58 @@
+.code-mode-grip {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  mask: url('assets/grip.svg') center / contain no-repeat;
+}
+.code-mode-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  width: max-content;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: 550 13px/1.5 var(--font-mono, monospace);
+  cursor: pointer;
+}
+.code-mode-row .code-mode-grip { width: 15px; height: 15px; }
+/* The Js entry is a text affordance, not a button chip: hovering it must not
+   paint a dark hover plate over the surrounding reply. */
+.code-mode-row:hover { background: transparent; color: var(--text); }
+.code-mode-row:focus-visible { background: transparent; color: var(--text); outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.code-mode-close:hover { background: var(--bg-hover); color: var(--text); }
+.code-mode-row[data-status="error"], .code-mode-entry [data-status="error"] { color: var(--danger, #bd4d45); }
+.code-mode-viewer {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(82vh, 840px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 18px 64px #0003;
+}
+.code-mode-viewer[open] { display: flex; flex-direction: column; }
+.code-mode-viewer::backdrop { background: #0005; }
+.code-mode-viewer > header { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 4px; }
+.code-mode-viewer h2, .code-mode-viewer h3, .code-mode-viewer h4 { margin: 0; }
+.code-mode-viewer h2 { font-size: 18px; }
+.code-mode-viewer h3 { font-size: 14px; }
+.code-mode-viewer h4 { display: flex; align-items: center; justify-content: space-between; gap: 12px; font: 550 12px/1.5 var(--font-mono, monospace); overflow-wrap: anywhere; }
+.code-mode-close { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-dim); font-size: 22px; cursor: pointer; }
+.code-mode-scroll { min-height: 0; overflow: auto; padding: 0 20px 20px; }
+.code-mode-receipts { margin-top: 18px; padding: 16px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; }
+.code-mode-entry, .code-mode-final { margin-top: 14px; }
+.code-mode-entry h4 span { color: var(--text-dim); font: 400 12px var(--font-sans, system-ui); }
+.code-mode-viewer .md-code-block { width: auto; margin: 7px 0 0; border-radius: 10px; }
+.code-mode-viewer .md-code-header { min-height: 30px; padding: 3px 8px 0 12px; }
+.code-mode-viewer pre { margin: 0; padding: 8px 12px 12px; overflow: auto; font: 12px/1.6 var(--font-mono, monospace); white-space: pre; }

@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { createBrowserCollaboration } = require('../lib/main/browser-collaboration');
+
+test('physical input wins, old observations expire, Agent input does not self-interrupt', () => {
+  let now = 1000;
+  const contents = new EventEmitter();
+  const sent = [];
+  contents.sendInputEvent = input => {
+    sent.push(input);
+    contents.emit(input.type.startsWith('key') ? 'before-input-event' : 'before-mouse-event', {}, input);
+  };
+  const guard = createBrowserCollaboration(contents, { now: () => now });
+  assert.equal(guard.input({ type: 'keyDown', code: 'KeyA' }, 0).ok, true);
+  assert.equal(guard.input({ type: 'keyUp', code: 'KeyA' }, 0, true).ok, true);
+  assert.deepEqual(guard.state(), { revision: 0, busy: false });
+  contents.emit('before-input-event', {}, { type: 'keyDown', code: 'KeyB' });
+  now += 2000;
+  assert.equal(guard.check(0).code, 'BROWSER_USER_ACTIVE', 'a held key does not expire');
+  contents.emit('before-input-event', {}, { type: 'keyUp', code: 'KeyB' });
+  assert.equal(guard.input({ type: 'mouseDown' }, 0).code, 'BROWSER_USER_ACTIVE');
+  assert.equal(sent.length, 2, 'blocked input never reaches Chromium');
+  now += 801;
+  assert.equal(guard.check(0).code, 'BROWSER_USER_CHANGED_PAGE');
+  assert.equal(guard.check(guard.state().revision).ok, true);
+  contents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  now += 2000;
+  assert.equal(guard.state().busy, true, 'drag continues to own input');
+  assert.equal(guard.input({ type: 'mouseUp' }, 0, true).ok, true, 'Agent can release its own held button');
+  assert.equal(guard.input({ type: 'mouseDown' }, 0, true).ok, false, 'cleanup cannot bypass input priority');
+  contents.emit('before-mouse-event', {}, { type: 'mouseUp' });
+  now += 801;
+  assert.equal(guard.state().busy, false);
+  const before = guard.state().revision;
+  contents.emit('before-mouse-event', {}, { type: 'mouseMove' });
+  assert.equal(guard.state().revision, before, 'moving the real pointer alone does not stop work');
+  contents.emit('before-mouse-event', {}, { type: 'mouseWheel' });
+  assert.equal(guard.state().busy, true);
+  contents.emit('before-input-event', {}, { type: 'keyDown', code: 'ShiftLeft' });
+  contents.emit('blur');
+  now += 801;
+  assert.equal(guard.state().busy, false, 'focus loss clears keys whose up event went to another window');
+});

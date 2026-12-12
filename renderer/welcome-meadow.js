@@ -2,6 +2,10 @@
 (() => {
   const host = document.getElementById('welcomeMeadow');
   if (!host || host.shadowRoot) return;
+  if (document.documentElement.classList.contains('nested-session-panel')) {
+    host.innerHTML = window.YanNestedTaskNav.icon;
+    return;
+  }
   const root = host.attachShadow({mode:'open'});
   root.innerHTML = `<style>:host{display:block;width:260px;max-width:100%;line-height:0;opacity:1}svg{display:block;width:100%;height:auto;overflow:visible}.stem{fill:none;stroke:#648447;stroke-width:1.8;stroke-linecap:round}.vein{fill:none;stroke:#759255;stroke-width:.55;opacity:.65}#butterfly:focus{outline:none}#butterfly:focus-visible{outline:1px dashed #8ba577;outline-offset:3px}</style><svg id="meadow" viewBox="0 0 360 230" role="group" aria-labelledby="sceneTitle sceneDesc">
 <title id="sceneTitle">草坪、野花与蝴蝶</title><desc id="sceneDesc">一只淡黄色蝴蝶在野花间飞舞，偶尔停在花瓣上。草叶随微风轻轻摇动。</desc>

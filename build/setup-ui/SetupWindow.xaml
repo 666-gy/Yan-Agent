@@ -104,7 +104,7 @@
           <StackPanel Margin="22,0,22,26">
             <CheckBox x:Name="AddToPath" Content="加入 PATH" IsChecked="True" FontSize="16"/>
             <TextBlock Text="让 IDE 和终端能够找到 Yan Agent。" Foreground="{StaticResource Muted}" Margin="58,12,0,0"/>
-            <TextBlock Text="同时更新用户与系统 PATH，重新打开终端后生效。" Foreground="{StaticResource Muted}" FontSize="12" Margin="58,6,0,0"/>
+            <TextBlock Text="更新当前用户 PATH，无需管理员权限，重新打开终端后生效。" Foreground="{StaticResource Muted}" FontSize="12" Margin="58,6,0,0"/>
           </StackPanel>
           <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center">
             <Button x:Name="Back" Content="上一步" Width="124" Style="{StaticResource Pill}" Margin="0,0,12,0"/>

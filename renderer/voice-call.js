@@ -79,6 +79,11 @@
       setRunModelPresentation(ctx, modelSelection);
       turn.ctx = ctx;
       const attachments = [];
+      if (request.audio) {
+        const sound = await api.uploadFile('通话原声-' + Date.now() + '.wav', request.audio, 'audio/wav');
+        if (!sound?.path || sound.error) throw Error(sound?.error || '无法保存通话录音');
+        attachments.push({ name: sound.name, path: sound.path, size: sound.size, kind: 'file', mimeType: 'audio/wav' });
+      }
       if (request.screenshot) {
         const image = await api.uploadFile('通话屏幕-' + Date.now() + '.jpg', request.screenshot, 'image/jpeg');
         if (image?.error || !image?.path) throw Error(image?.error || '无法保存屏幕截图');

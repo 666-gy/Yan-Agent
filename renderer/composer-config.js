@@ -60,11 +60,12 @@ window.YanComposerConfig = (() => {
     const needle = query.trim().toLowerCase();
     const current = getAgentModelSelection();
     const skills = curatedComposerSkillItems().filter(skill => !state.selectedSkills.some(item => item.id === skill.id));
-    const skillCommands = skills.filter(skill => fuzzySkillMatch(skill, query)).map(skill => ({
+    const skillCommands = rankComposerSkills(skills, query).map(skill => ({
       id: `skill:${skill.id}`, name: `$${skill.name || skill.id}`, desc: skill.desc || skill.id,
       icon: () => sourceIcon('#pluginsSkillsTab svg'), skill
     }));
-    const entries = page === 'reasoning' ? REASONING_SPEED_ORDER.map(mode => ({
+    const modes = canUsePersistent(current) ? PERSISTENT_REASONING_ORDER : REASONING_SPEED_ORDER;
+    const entries = page === 'reasoning' ? modes.map(mode => ({
       id: `reasoning:${mode}`, name: REASONING_SPEED_UI[mode].label, desc: getReasoningSpeedBillingNote(mode),
       icon: () => reasoningIcon, reasoning: mode, checked: getReasoningSpeedMode() === mode
     })) : page === 'model' ? models.map(model => ({

@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@oven/bun-windows-x64": "1.4.2"
+    "@oven/bun-windows-x64": "1.4.4"
   }
 }

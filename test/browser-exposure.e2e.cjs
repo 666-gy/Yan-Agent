@@ -9,6 +9,17 @@ await page.locator('#browserAgentExposure').evaluate(el=>{el.value='manual';el.d
 await page.waitForFunction(()=>state.config.browser.agentExposure==='manual');
 assert.equal(await page.evaluate(async()=>(await api.getConfig()).browser.agentExposure),'manual');
 await page.evaluate(()=>{closeSettings();closeRightSidebar();});
+await page.waitForTimeout(300);
+await page.evaluate(()=>{
+ window.exposureFlashes=[];
+ window.exposureWatch=setInterval(()=>{
+  const panel=document.querySelector('.right-sidebar');
+  const rect=panel.getBoundingClientRect();
+  const style=getComputedStyle(panel);
+  if(document.getElementById('app').classList.contains('rs-hidden') && style.display!=='none' && Number(style.opacity)>0 && rect.left<innerWidth-2)
+   window.exposureFlashes.push({left:rect.left,margin:style.marginRight});
+ },8);
+});
 const url=pathToFileURL(path.resolve('test/fixtures/browser-agent.html')).href;
 const result=await page.evaluate(async url=>{
  const opened=await executeBrowserAgentCommand({action:'open',params:{yan_run_id:'exposure-test',url_or_path:url}});
@@ -30,7 +41,7 @@ assert.ok(pixels.colors>50,'Screenshot must contain page pixels, not a blank sur
 fs.mkdirSync(path.resolve('output/browser-background'),{recursive:true});
 fs.writeFileSync(path.resolve('output/browser-background/hidden-capture.png'),Buffer.from(capture.image.data,'base64'));
 assert.equal(await page.locator('.browser-background-render').count(),0);
-assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.right-sidebar')).display),'none');
+assert.equal(await page.evaluate(()=>document.querySelector('.right-sidebar').getBoundingClientRect().left>=innerWidth-2),true);
 assert.equal(await page.evaluate(()=>document.getElementById('app').classList.contains('rs-hidden')),true);
 const snapshot=await page.evaluate(()=>executeBrowserAgentCommand({action:'snapshot',params:{yan_run_id:'exposure-test'}}));
 assert.equal(snapshot.ok,true,JSON.stringify(snapshot));
@@ -58,6 +69,7 @@ const resumed=await page.evaluate(async tabId=>{
 },result.opened.tabId);
 assert.equal(resumed.unbound.code,'BROWSER_NOT_OPEN');assert.equal(resumed.result.ok,true);assert.equal(resumed.result.tabId,result.opened.tabId);assert.equal(resumed.hidden,true);
 await page.evaluate(url=>openBrowserUrlInNewTab(url),`${url}?user-tab`);
+assert.deepEqual(await page.evaluate(()=>{clearInterval(window.exposureWatch);return window.exposureFlashes;}),[], 'background operations must not flash the closed sidebar');
 const selectedPanel=await page.locator('.rs-panel.active').getAttribute('id');
 const inactiveCapture=await page.evaluate(()=>executeBrowserAgentCommand({action:'screenshot',params:{yan_run_id:'exposure-resumed'}}));
 assert.equal(inactiveCapture.ok,true,JSON.stringify(inactiveCapture));

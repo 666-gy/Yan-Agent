@@ -100,23 +100,88 @@
   const actions = header.querySelector('.capability-header-actions');
   const installButton = document.createElement('button');
   installButton.type = 'button'; installButton.id = 'pluginInstallBtn'; installButton.className = 'capability-circle-btn skill-action-btn';
-  installButton.innerHTML = CAPABILITY_ACTION_ICONS.download; installButton.title = '安装官方插件'; installButton.setAttribute('aria-label', '安装插件（灰度）');
+  installButton.innerHTML = CAPABILITY_ACTION_ICONS.download; installButton.title = '安装插件'; installButton.setAttribute('aria-label', '安装插件（灰度）');
   installButton.style.filter = 'grayscale(1)'; installButton.dataset.pluginHeaderAction = 'install';
   const refreshButton = document.createElement('button');
   refreshButton.type = 'button'; refreshButton.id = 'pluginMarketRefreshBtn'; refreshButton.className = 'capability-circle-btn skill-action-btn';
   refreshButton.innerHTML = document.querySelector('#worktreeRefresh svg')?.outerHTML || '';
-  refreshButton.title = '刷新官方插件市场'; refreshButton.setAttribute('aria-label', '刷新官方插件市场');
+  refreshButton.title = '刷新插件市场'; refreshButton.setAttribute('aria-label', '刷新插件市场');
   refreshButton.style.filter = 'grayscale(1)'; refreshButton.dataset.pluginHeaderAction = 'market-refresh';
   const installDialog = el('pluginInstallDialog');
   const installInput = el('pluginInstallInput');
   const installConfirm = el('pluginInstallConfirm');
   const installError = el('pluginInstallError');
+  const installPreview = el('pluginInstallPreview');
+  let installTarget = null, installGeneration = 0;
+  const pluginKey = item => item.marketKey || item.id;
+  const installResults = document.createElement('div');
+  installResults.id = 'pluginInstallResults'; installResults.className = 'plugin-install-results'; installResults.hidden = true;
+  installPreview.before(installResults);
+  function resetInstallResults() { installResults.replaceChildren(); installResults.hidden = true; }
+  function renderInstallResults(items, warnings = []) {
+    resetInstallResults();
+    const note = document.createElement('p');
+    note.textContent = [items.length ? '请选择插件来源：' : '未找到插件；新发布仓库可能尚未被 GitHub 索引，可直接粘贴完整仓库地址。', ...warnings].join(' ');
+    installResults.append(note);
+    for (const item of items) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'plugin-install-result';
+      const name = document.createElement('strong'); name.textContent = item.name;
+      const source = document.createElement('span'); source.textContent = item.repository || item.id;
+      const description = document.createElement('span'); description.textContent = item.description;
+      button.append(name, source, description);
+      button.addEventListener('click', () => {
+        if (installConfirm.disabled) return;
+        resetInstallResults(); resetInstallPreview();
+        if (item.catalogSource === 'community') {
+          installInput.value = item.repository;
+          installConfirm.click();
+        } else {
+          installTarget = { catalogId: item.id };
+          name.textContent = item.name + ' · ' + (item.repository || item.id);
+          installPreview.replaceChildren(name); installPreview.hidden = false;
+          installConfirm.textContent = '确认安装';
+        }
+      });
+      installResults.append(button);
+    }
+    installResults.hidden = false;
+  }
+  const repositoryInput = value => /^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(value) || /^[^/\s]+\/[^/\s]+$/.test(value);
+  function resetInstallPreview() {
+    installTarget = null;
+    if (!installPreview) return;
+    installPreview.replaceChildren();
+    installPreview.hidden = true;
+  }
+  function renderInstallPreview(preview) {
+    if (!installPreview) return;
+    const rows = [
+      ['插件', `${preview.manifest.name} · ${preview.manifest.id}`],
+      ['版本', preview.manifest.version],
+      ['来源', `${preview.repository}@${String(preview.revision).slice(0, 7)}`],
+      ['内容', `${preview.fileCount} 个文件 · ${(preview.bytes / 1024).toFixed(1)} KB`]
+    ];
+    const list = document.createElement('dl');
+    for (const [label, value] of rows) {
+      const row = document.createElement('div');
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = value;
+      row.append(term, detail); list.append(row);
+    }
+    const note = document.createElement('p');
+    note.textContent = '安装时会重新下载并在本地校验摘要，插件默认关闭。';
+    installPreview.replaceChildren(list, note);
+    installPreview.hidden = false;
+  }
   function openPluginInstallDialog() {
     if (!installDialog) return;
     installInput.value = '';
     installError.textContent = '';
     installError.hidden = true;
+    installGeneration++; resetInstallResults(); installInput.disabled = false;
+    installConfirm.textContent = '搜索';
     installConfirm.disabled = true;
+    resetInstallPreview();
     installDialog.showModal();
     installInput.focus({ preventScroll: true });
   }
@@ -124,32 +189,67 @@
   el('pluginInstallCloseBtn')?.addEventListener('click', () => installDialog?.close());
   installDialog?.addEventListener('click', event => { if (event.target === installDialog) installDialog.close(); });
   installDialog?.addEventListener('cancel', event => { event.preventDefault(); installDialog.close(); });
+  installDialog?.addEventListener('close', () => { installGeneration++; });
+  installInput?.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); installConfirm.click(); } });
   installInput?.addEventListener('input', () => {
+    installGeneration++; resetInstallResults();
     installError.hidden = true;
-    installConfirm.disabled = !installInput.value.trim();
+    resetInstallPreview();
+    const value = installInput.value.trim();
+    installConfirm.textContent = value && repositoryInput(value) ? '预览' : '搜索';
+    installConfirm.disabled = !value;
   });
   installConfirm?.addEventListener('click', async () => {
-    const name = installInput.value.trim();
-    if (!name || installConfirm.disabled) return;
+    const value = installInput.value.trim();
+    if (!value || installConfirm.disabled) return;
+    const generation = installGeneration;
+    const fromRepository = repositoryInput(value);
     installConfirm.disabled = true; installInput.disabled = true;
-    installError.hidden = true; installConfirm.textContent = '正在校验并安装…';
+    installError.hidden = true;
     try {
-      await refreshOfficialMarket(false);
-      const response = await result(api.pluginsCatalog());
-      const item = response.plugins.find(item => item.officialMarket && item.id === name);
-      if (!item) throw new Error('此弹窗仅支持官方市场插件。外部插件请在对话中讨论或尝试兼容安装。');
-      await result(api.pluginsInstallCatalog(item.id));
+      if (installTarget?.catalogId) {
+        await result(api.pluginsInstallCatalog(installTarget.catalogId));
+      } else if (fromRepository) {
+        if (!installTarget) {
+          installConfirm.textContent = '正在读取仓库…';
+          const response = await result(api.pluginsPreviewRepository(value));
+          if (generation !== installGeneration) return;
+          if (!response.preview?.manifest) throw new Error('插件预览响应无效，请重试');
+          installTarget = response.preview;
+          renderInstallPreview(installTarget);
+          return;
+        }
+        installConfirm.textContent = '正在校验并安装…';
+        await result(api.pluginsInstallRepository(value, installTarget.revision));
+      } else {
+        installConfirm.textContent = '正在搜索 GitHub…';
+        const response = await result(api.pluginsSearch(value));
+        if (generation !== installGeneration) return;
+        renderInstallResults(response.plugins, response.warnings);
+        return;
+      }
+      if (generation !== installGeneration) return;
       installDialog.close(); status('插件已安装，默认关闭；请在插件页启用。'); await show();
-    } catch (error) { installError.textContent = error.message; installError.hidden = false; }
-    finally { installConfirm.textContent = '安装'; installInput.disabled = false; installConfirm.disabled = !installInput.value.trim(); }
+    } catch (error) {
+      if (generation !== installGeneration) return;
+      resetInstallPreview();
+      installError.textContent = error.message;
+      installError.hidden = false;
+    } finally {
+      if (generation === installGeneration) {
+        installConfirm.textContent = installTarget ? '确认安装' : (repositoryInput(installInput.value.trim()) ? '预览' : '搜索');
+        installInput.disabled = false;
+        installConfirm.disabled = !installInput.value.trim();
+      }
+    }
   });
   const helpDialog = document.createElement('dialog');
   helpDialog.id = 'pluginMarketHelpDialog';
   helpDialog.className = 'plugin-market-help-dialog';
   helpDialog.setAttribute('aria-labelledby', 'pluginMarketHelpTitle');
   helpDialog.innerHTML = `<header class="titlebar"><h2 id="pluginMarketHelpTitle">Yan Agent 插件市场命名规则</h2><button class="close" type="button" data-plugin-help-close aria-label="关闭说明弹窗">×</button></header>
-    <div class="body"><div class="fluid"><div class="fluid-brand"><div class="plugin-name-examples"><span>√ YanPlugin-Ramol</span><span>× Ramol/Codex-Ramol/dsh-Ramol</span></div></div></div>
-      <p>要在Yan Agent官方插件市场上传你的插件，必须以YanPlugin-xxx命名你的插件</p>
+    <div class="body"><div class="fluid"><div class="fluid-brand"><div class="plugin-name-examples"><span>√ YanPlugin-ramol</span><span>× Ramol/Codex-Ramol/dsh-Ramol</span></div></div></div>
+      <p>将公开 GitHub 仓库命名为 YanPlugin-xxx（后缀使用小写字母、数字和连字符），在根目录放置有效的 yan-plugin.json，且清单 ID 与仓库名一致。无需申请 catalog 收录；刷新市场会发现社区插件。GitHub 搜索可能延迟或限流，此时可直接粘贴 owner/YanPlugin-xxx 预览安装。</p>
     </div>
     <footer class="footer"><button class="install" type="button" data-plugin-help-close>明白了</button></footer>`;
   document.body.append(helpDialog);
@@ -184,11 +284,12 @@
     marketRefreshing = true;
     refreshButton.disabled = true; refreshButton.setAttribute('aria-busy', 'true'); page.setAttribute('aria-busy', 'true');
     try {
-      await result(api.pluginsOfficialMarketRefresh());
-      if (notify) status('官方插件市场已刷新');
+      const response = await result(api.pluginsOfficialMarketRefresh());
+      if (response.warnings?.length) status(response.warnings.join('；'), 'error');
+      else if (notify) status('插件市场已刷新');
       await show();
     } catch (error) {
-      if (notify || marketRefreshAttempted) status(`官方插件市场刷新失败：${error.message}`, 'error');
+      if (notify || marketRefreshAttempted) status(`插件市场刷新失败：${error.message}`, 'error');
     } finally {
       marketRefreshing = false; refreshButton.disabled = false; refreshButton.setAttribute('aria-busy', 'false'); updateBusy();
     }
@@ -204,17 +305,17 @@
     });
   }
   function circle(item, action, label, icon) {
-    return `<button type="button" class="capability-circle-btn skill-action-btn ${action === 'remove' ? 'is-delete' : action === 'install' ? 'is-install' : 'skill-open-detail-btn'}" data-plugin-action="${action}" data-plugin-id="${escapeAttr(item.id)}" title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}">${icon}</button>`;
+    return `<button type="button" class="capability-circle-btn skill-action-btn ${action === 'remove' ? 'is-delete' : action === 'install' ? 'is-install' : 'skill-open-detail-btn'}" data-plugin-action="${action}" data-plugin-id="${escapeAttr(pluginKey(item))}" title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}">${icon}</button>`;
   }
   function renderCard(item) {
-    return templates.card({ attributes: `data-plugin-open="${escapeAttr(item.id)}"`, name: item.name, description: item.description,
+    return templates.card({ attributes: `data-plugin-open="${escapeAttr(pluginKey(item))}"`, name: item.name, description: item.repository ? item.repository + ' · ' + item.description : item.description,
       logo: skillLogoHtml(item), label: `查看 ${item.name} 的插件详情`, actions: item.installed
         ? circle(item, 'remove', `卸载 ${item.name}`, CAPABILITY_ACTION_ICONS.trash) + circle(item, 'open', `打开 ${item.name}`, MCP_ARROW_UP_RIGHT_ICON)
         : circle(item, 'install', `安装 ${item.name}`, CAPABILITY_ACTION_ICONS.download) });
   }
   function visiblePlugins() {
     return sourceFilter === 'installed' ? plugins.filter(item => item.installed === true)
-      : plugins.filter(item => item.catalogSource === 'bundled' || item.catalogSource === 'official-market');
+      : plugins.filter(item => item.catalogSource === 'bundled' || item.catalogSource === 'official-market' || item.catalogSource === 'community');
   }
   function pluginPageItems(totalPages) {
     if (totalPages <= 8) return Array.from({ length: totalPages }, (_, index) => index + 1);
@@ -283,7 +384,7 @@
       ? `<div class="skill-installed-list">${visiblePage.map(renderCard).join('')}</div>`
       : `<div class="workbench-empty"><div class="workbench-empty-copy"><strong>${sourceFilter === 'installed' ? '暂无已安装插件' : '插件市场暂无插件'}</strong></div></div>`;
     renderPluginPagination(totalPages);
-    const selected = plugins.find(item => item.id === selectedId);
+    const selected = plugins.find(item => pluginKey(item) === selectedId);
     if (!selected) selectedId = '';
     page.classList.toggle('is-detail', !!selected);
     el('pluginPagination').classList.toggle('hidden', !!selected || totalPages <= 1);
@@ -308,9 +409,9 @@
   }
   function actionKey(name, id, detail) { return JSON.stringify([name, id, detail]); }
   function syncSwitches(item) {
-    if (selectedId !== item.id) return;
+    if (selectedId !== pluginKey(item)) return;
     page.querySelectorAll('#pluginDetailContent input[role="switch"]').forEach(input => {
-      if (pending.has(actionKey(input.dataset.pluginAction, item.id, input.dataset.skillId || ''))) return;
+      if (pending.has(actionKey(input.dataset.pluginAction, pluginKey(item), input.dataset.skillId || ''))) return;
       const checked = input.dataset.pluginAction === 'toggle' ? !!item.installation?.enabled : item.installation?.skills.find(skill => skill.id === input.dataset.skillId)?.enabled !== false;
       if (input.checked !== checked) input.checked = checked;
     });
@@ -319,7 +420,7 @@
     detailMarkup = detailHtml(item);
   }
   async function localAction(name, item, detail, control) {
-    const key = actionKey(name, item.id, detail);
+    const key = actionKey(name, pluginKey(item), detail);
     if (pending.has(key)) return;
     pending.add(key); ++sequence; updateBusy();
     control.setAttribute('aria-busy', 'true'); control.setAttribute('aria-disabled', 'true'); status('');
@@ -360,11 +461,15 @@
   }
   async function action(name, id, detail = '', control) {
     if (busy) return;
-    const item = plugins.find(item => item.id === id);
+    const item = plugins.find(item => pluginKey(item) === id);
     if (name === 'back') { selectedId = ''; status(''); render(); return; }
     if (!item) return;
     if (name === 'open') { selectedId = id; expandedSkills = false; status(''); render(); page.scrollTop = 0; page.querySelector('.page-body').scrollTop = 0; return; }
     if (name === 'expand') { expandedSkills = !expandedSkills; render(); page.querySelector('[data-plugin-action="expand"]')?.focus({ preventScroll: true }); return; }
+    id = item.id;
+    if (name === 'install' && item.catalogSource === 'community') {
+      openPluginInstallDialog(); installInput.value = item.repository; installConfirm.disabled = false; installConfirm.click(); return;
+    }
     if (name === 'install') {
       setBusy(true); status('正在校验并安装 Yan 插件…');
       try { await result(api.pluginsInstallCatalog(id)); status('插件已安装，默认关闭；启用前请检查其依赖。'); await show(); }

@@ -18,14 +18,12 @@
   <link rel="stylesheet" href="agent-shell.css" />
   <link rel="stylesheet" href="settings-page.css" />
   <link rel="stylesheet" href="external-agents.css" />
+  <link rel="stylesheet" href="ui-extensions.css" />
   <link rel="stylesheet" href="appearance-fonts.css" />
   <link rel="stylesheet" href="remote-page.css" />
   <link rel="stylesheet" href="background-bash.css" />
 <link rel="stylesheet" href="message-markdown.css"></head>
 <body>
-  <link rel="stylesheet" href="startup-hello.css" />
-  <script src="startup-hello-markup.js"></script>
-  <script src="startup-hello.js"></script>
   <div id="app" class="app rs-hidden">
 
     <div id="wallpaperLayer" class="wallpaper-layer" aria-hidden="true"><video id="wallpaperVideo" class="wallpaper-video" muted loop playsinline preload="auto" disablepictureinpicture disableremoteplayback></video></div>
@@ -45,6 +43,13 @@
           <button id="titlebarViewMenuBtn" class="titlebar-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="titlebarViewMenu">视图</button>
           <button id="titlebarHelpMenuBtn" class="titlebar-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="titlebarHelpMenu">帮助</button>
         </nav>
+      </div>
+      <div class="titlebar-center">
+        <button id="runningMainSessionsPill" class="running-main-sessions-pill" type="button" hidden aria-haspopup="dialog" aria-controls="runningMainSessionsDialog">
+          <svg data-keyline-icon="message-lines" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5686 16.353C2.915 14.8839 2 12.9769 2 11C2 6.5817 6.4772 3 12 3C17.5228 3 22 6.5817 22 11C22 15.4183 17.5228 19 12 19C11.1845 19 10.3721 18.9202 9.5808 18.7624L5 21L4.5686 16.353ZM8 9L16 9M8 13L13 13"/></svg>
+          <span class="running-main-sessions-label"></span>
+          <span class="nested-task-view"><svg data-keyline-icon="arrow-up-right" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6H17.5C17.77614 6 18 6.22386 18 6.5V18M7.2 16.8L17.4 6.6"/></svg>查看</span>
+        </button>
       </div>
       <div class="titlebar-right">
         
@@ -69,6 +74,7 @@
 
 
 <button class="app-rail-button" data-nav="plugins" aria-label="扩展" title="扩展"><svg class="rail-icon rail-icon-stroke" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="plug-circle"><path d="M17 20.6603C15.4798 21.5379 13.7554 22 12 22C6.4772 22 2 17.5228 2 12C2 6.4772 6.4772 2 12 2C17.5228 2 22 6.4772 22 12L22 13C22 14.6569 20.6569 16 19 16C18.2316 16 17.5308 15.7112 17 15.2361M12.9383 9.167L9.167 12.9383C8.386 13.7193 8.3859 14.9856 9.167 15.7667L9.6384 16.2381C11.4608 18.0606 14.4156 18.0605 16.2381 16.2381C18.0605 14.4156 18.0606 11.4608 16.2381 9.6384L15.7667 9.167C14.9856 8.3859 13.7193 8.386 12.9383 9.167ZM12.4668 9.6384L10.1098 7.2814M9.6384 12.4668L7.2814 10.1098"/></svg><svg class="rail-icon rail-icon-fill" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="plug-circle"><path d="M12.2312 8.4599C12.7938 7.8973 13.5569 7.5812 14.3525 7.5812C15.1481 7.5812 15.9112 7.8973 16.4738 8.4599L16.9452 8.9313C18.0079 9.994 18.6049 11.4353 18.6049 12.9382C18.6049 16.0679 16.0679 18.6049 12.9382 18.6049C11.4353 18.6049 9.994 18.0079 8.9313 16.9452L8.4599 16.4738C7.8973 15.9112 7.5812 15.1481 7.5812 14.3525C7.5812 13.5569 7.8973 12.7938 8.4599 12.2312L12.2312 8.4599Z" fill="currentColor" stroke="none"/><path d="M17 20.6603C15.4798 21.5379 13.7554 22 12 22C6.4772 22 2 17.5228 2 12C2 6.4772 6.4772 2 12 2C17.5228 2 22 6.4772 22 12L22 13C22 14.6569 20.6569 16 19 16C18.2316 16 17.5308 15.7112 17 15.2361M12.4668 9.6384L10.1098 7.2814M9.6384 12.4668L7.2814 10.1098" fill="none"/></svg></button>
+<button id="agentLibraryNavBtn" class="app-rail-button" data-nav="agent-library" type="button" title="智能体库" aria-label="智能体库" aria-controls="pageAgentLibrary"><svg class="rail-icon rail-icon-stroke" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="library-big"><path d="M2 4C2 3.4477 2.4477 3 3 3L6 3C6.5523 3 7 3.4477 7 4L7 20C7 20.5523 6.5523 21 6 21L3 21C2.4477 21 2 20.5523 2 20L2 4ZM7 4C7 3.4477 7.4477 3 8 3L11 3C11.5523 3 12 3.4477 12 4L12 20C12 20.5523 11.5523 21 11 21L8 21C7.4477 21 7 20.5523 7 20L7 4ZM12.0543 5.2999C12.0183 5.1953 12 5.0855 12 4.9749C12 4.5479 12.2712 4.1679 12.675 4.0292L15.5122 3.0543C15.6168 3.0183 15.7266 3 15.8372 3C16.2642 3 16.6441 3.2712 16.7829 3.675L21.9457 18.7001C21.9817 18.8047 22 18.9145 22 19.0251C22 19.4521 21.7288 19.8321 21.325 19.9708L18.4878 20.9457C18.3832 20.9817 18.2734 21 18.1628 21C17.7358 21 17.3559 20.7288 17.2171 20.325L12.0543 5.2999Z" fill="none"/></svg><svg class="rail-icon rail-icon-fill" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-keyline-icon="library-big"><path d="M13 11.1294L13 20C13 21.1046 12.1046 22 11 22L8 22L8 2L11 2C11.6982 1.9997 12.346 2.3636 12.7088 2.9602L15.1873 2.1085C15.3964 2.0367 15.6161 2 15.8373 2C16.6913 2 17.4511 2.5423 17.7286 3.3501L22.8915 18.3752C22.9633 18.5844 23 18.804 23 19.0252C23 19.8793 22.4577 20.6391 21.6499 20.9166L18.8127 21.8915C18.6036 21.9633 18.3839 22 18.1627 22C17.3087 22 16.5489 21.4577 16.2714 20.6499L13 11.1294ZM6 22L3 22C1.8954 22 1 21.1046 1 20L1 4C1 2.8954 1.8954 2 3 2L6 2L6 22Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"/></svg></button>
 <button id="codeReviewNavBtn" class="app-rail-button" data-nav="code-review" type="button" title="代码审查" aria-label="代码审查"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="git-return"><path d="M6 21V9M14 6H16C17.1046 6 18 6.89543 18 8V11M14.7929 4L13.1465 5.64645C12.9512 5.84171 12.9512 6.15829 13.1465 6.35355L14.7929 8M6 3C7.65685 3 9 4.34315 9 6C9 7.65685 7.65685 9 6 9C4.34315 9 3 7.65685 3 6C3 4.34315 4.34315 3 6 3ZM18 15C19.6569 15 21 16.3431 21 18C21 19.6569 19.6569 21 18 21C16.3431 21 15 19.6569 15 18C15 16.3431 16.3431 15 18 15Z"/></svg></button>
 <button id="settingsBtn" class="app-rail-button app-rail-settings" type="button" title="打开设置" aria-label="打开设置">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 10.27 7 3.34"/><path d="m11 13.73-4 6.93"/><path d="M12 22v-2"/><path d="M12 2v2"/><path d="M14 12h8"/><path d="m17 20.66-1-1.73"/><path d="m17 3.34-1 1.73"/><path d="M2 12h2"/><path d="m20.66 17-1.73-1"/><path d="m20.66 7-1.73 1"/><path d="m3.34 17 1.73-1"/><path d="m3.34 7 1.73 1"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="8"/></svg>
@@ -109,6 +115,9 @@
         </nav>
 
         
+        <div id="agentLibrarySidebarPanel" class="sidebar-panel hidden">
+          <div id="agentLibraryList" class="session-list agent-library-list" role="list" aria-label="你创建的智能体"></div>
+        </div>
         <div id="sidebarTasksPanel" class="sidebar-panel">
           <div id="sessionList" class="session-list"></div>
         </div>
@@ -161,29 +170,15 @@
         <!-- Task top bar -->
         <div id="taskBar" class="task-bar hidden">
           <div class="task-bar-left">
-            <span id="taskBarTitle" class="task-bar-title" title="双击重命名任务">新对话</span>
-            <span class="task-bar-sep">·</span>
-            <div id="taskBarFolderWrap" class="task-bar-folder-wrap">
+            <div class="task-bar-actions-pill">
               <button id="taskBarNewTask" class="task-bar-new-task" type="button" title="在当前工作区新聊天" aria-label="在当前工作区新聊天">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.0237 7.6904L9.8567 18.8573L2 22L5.1427 14.1433L16.3096 2.9763C16.9348 2.3512 17.7826 2 18.6667 2C19.5507 2 20.3986 2.3512 21.0237 2.9763C21.6488 3.6014 22 4.4493 22 5.3333C22 6.2174 21.6488 7.0652 21.0237 7.6904ZM15.0638 4.2222L19.7778 8.9362"/></svg>
               </button>
-              <button id="taskBarFolder" class="task-bar-folder" type="button" title="选择工作区文件夹" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspaceChoiceMenu">
-                <svg class="task-bar-folder-glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                <svg class="task-bar-folder-open-glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
-                <span id="taskBarFolderName" class="task-bar-folder-name">选择工作区</span>
+              <button id="taskBarOpenFolder" type="button" title="在文件资源管理器中打开工作区" aria-label="打开当前工作区文件夹" disabled>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
               </button>
-              <div id="workspaceChoiceMenu" class="workspace-choice-menu hidden" role="dialog" aria-label="工作区选项">
-                <label class="workspace-choice-search">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
-                  <input id="workspaceChoiceSearch" type="search" placeholder="搜索项目" aria-label="搜索项目" autocomplete="off" spellcheck="false">
-                </label>
-                <div id="workspaceChoiceRecent" class="workspace-choice-recent" role="group" aria-label="最近工作区"></div>
-                <div class="workspace-choice-actions">
-                  <button type="button" class="workspace-choice-item" data-workspace-choice="pick"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg><span>新建项目</span></button>
-                  <button type="button" class="workspace-choice-item" data-workspace-choice="blank"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg><span>不在工作区工作</span></button>
-                </div>
-              </div>
             </div>
+            <span id="taskBarTitle" class="task-bar-title" title="双击重命名任务">新对话</span>
             <div id="taskGitBranchWrap" class="task-git-branch-wrap hidden">
               <div class="task-git-branch-pill">
                 <button id="taskGitBranchBtn" class="task-git-branch-btn" type="button" aria-haspopup="listbox" aria-controls="taskGitBranchPopover" aria-expanded="false" title="切换 Git 分支">
@@ -344,8 +339,8 @@
             <div id="queuedTurnHost" class="queued-turn-host conversation-preview-shell hidden" role="status" aria-live="polite">
               <div class="queued-turn-row conversation-preview-row">
                 <span class="browser-focus-chat-label agent-permission-heading">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M8 9h8M8 13h5"/></svg>
-                  <span class="queued-turn-label">排队对话</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5686 16.353 C2.915 14.8839 2 12.9769 2 11 C2 6.5817 6.4772 3 12 3 C17.5228 3 22 6.5817 22 11 C22 15.4183 17.5228 19 12 19 C11.1845 19 10.3721 18.9202 9.5808 18.7624 L5 21 L4.5686 16.353 ZM12 8 L12 14 M9 11 L15 11"/></svg>
+                  <span class="queued-turn-label"></span>
                 </span>
                 <span class="queued-turn-actions">
                   <button id="queuedTurnGuide" class="queued-turn-guide" type="button" title="改为引导当前运行" aria-label="改为引导当前运行">
@@ -362,7 +357,25 @@
               </div>
             </div>
             <div id="newTaskWorkspace" class="new-task-workspace" aria-label="新任务环境">
-              <div id="newTaskWorkspaceSlot" class="new-task-workspace-slot"></div>
+              <div id="newTaskWorkspaceSlot" class="new-task-workspace-slot">
+                <div id="composerWorkspacePicker" class="task-bar-folder-wrap">
+                  <button id="composerWorkspaceButton" class="task-bar-folder" type="button" title="选择工作区文件夹" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspaceChoiceMenu">
+                    <svg class="task-bar-folder-glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span id="composerWorkspaceName" class="task-bar-folder-name">选择工作区</span>
+                  </button>
+                  <div id="workspaceChoiceMenu" class="workspace-choice-menu hidden" role="dialog" aria-label="工作区选项">
+                    <label class="workspace-choice-search">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+                      <input id="workspaceChoiceSearch" type="search" placeholder="搜索项目" aria-label="搜索项目" autocomplete="off" spellcheck="false">
+                    </label>
+                    <div id="workspaceChoiceRecent" class="workspace-choice-recent" role="group" aria-label="最近工作区"></div>
+                    <div class="workspace-choice-actions">
+                      <button type="button" class="workspace-choice-item" data-workspace-choice="pick"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg><span>新建项目</span></button>
+                      <button type="button" class="workspace-choice-item" data-workspace-choice="blank"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg><span>不在工作区工作</span></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
               
               <div id="newTaskBranchWrap" class="new-task-branch hidden">
                 <button id="newTaskBranchBtn" class="new-task-branch-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="newTaskBranchMenu" title="选择分支" aria-label="选择分支">
@@ -387,10 +400,12 @@
               </div>
             </div>
             
-            <div id="nestedStartGate" class="nested-start-gate hidden" role="status" aria-live="polite">
-              <span class="nested-start-gate-text">子会话开始前你可以继续选择模型，选择好按下右侧确认，也可以不更改模型立即开始</span>
-              <button id="nestedStartConfirm" class="nested-start-confirm" type="button">确认并开始</button>
-            </div>
+            <template id="nestedStartGateTemplate">
+              <div id="nestedStartGate" class="nested-start-gate hidden" role="status" aria-live="polite">
+                <span class="nested-start-gate-text">子会话开始前你可以继续选择模型，选择好按下右侧确认，也可以不更改模型立即开始</span>
+                <button id="nestedStartConfirm" class="nested-start-confirm" type="button">确认并开始</button>
+              </div>
+            </template>
             <div id="composer" class="composer">
               <div id="attachments" class="attachments hidden"></div>
               <button id="composerResizeHandle" class="composer-resize-handle" type="button" role="separator" aria-orientation="horizontal" aria-label="调整输入框高度" title="拖动调整输入框高度，双击恢复自适应"></button>
@@ -447,7 +462,7 @@
                       </button>
                       <div id="reasoningSpeedSliderShell" class="reasoning-speed-slider-shell" data-mode="medium">
                         <span class="reasoning-speed-fluid" aria-hidden="true"></span>
-                        <span class="reasoning-speed-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                        <span class="reasoning-speed-dots" aria-hidden="true"></span>
                         <input id="reasoningSpeedSlider" type="range" min="0" max="100" step="1" value="25" aria-label="推理强度" aria-valuetext="中" />
                       </div>
                       <div id="modelQuickBillingNote" class="reasoning-speed-billing is-empty"></div>
@@ -492,6 +507,7 @@
                                 <button type="button" class="conn-preset-pill" data-reasoning-mode="high" role="radio">高</button>
                                 <button type="button" class="conn-preset-pill" data-reasoning-mode="xhigh" role="radio">极高</button>
                                 <button type="button" class="conn-preset-pill" data-reasoning-mode="max" role="radio">最高</button>
+                                <button type="button" class="conn-preset-pill" data-reasoning-mode="persistent" role="radio" hidden>Persistent</button>
                               </div>
                               <div id="reasoningSpeedBillingNote" class="reasoning-speed-billing is-empty"></div>
                             </section>
@@ -599,6 +615,7 @@
                         <div class="composer-add-section-title">技能</div>
                         <div id="composerSkillMenuList" class="composer-skill-menu-list" role="listbox" aria-label="已安装的 Skill"></div>
                       </div>
+                      <div id="composerPickerScrollRail" hidden aria-hidden="true"><span></span></div>
                     </div>
                     <input id="fileInput" type="file" multiple hidden />
                   </div>
@@ -647,9 +664,6 @@
                   <span id="composerContextText">0%</span>
                 </button>
                 <section id="contextRingPanel" class="context-ring-panel hidden" role="region" aria-label="上下文状态" aria-hidden="true">
-                  <div class="context-usage-toolbar">
-                    <button id="contextCompressBtn" class="context-compress-btn" type="button" disabled>我来压缩</button>
-                  </div>
                   <header class="context-usage-head">
                     <span class="context-ring-title context-usage-title">上下文已用 <strong id="contextRingPercent" class="context-ring-percent">0%</strong></span>
                     <span id="contextRingValue" class="context-usage-value">~0 / 128K</span>
@@ -662,7 +676,10 @@
                     <div class="context-usage-row"><dt><i class="context-usage-dot is-tools" aria-hidden="true"></i>工具定义</dt><dd id="contextRingTools">~0</dd></div>
                     <div class="context-usage-row"><dt><i class="context-usage-dot is-messages" aria-hidden="true"></i>对话消息</dt><dd id="contextRingMessages">~0</dd></div>
                   </dl>
-                  <p id="contextRingHint" class="context-usage-hint" aria-live="polite"></p>
+                  <div class="context-usage-hint-row">
+                    <p id="contextRingHint" class="context-usage-hint" aria-live="polite"></p>
+                    <button id="contextCompressBtn" class="context-compress-btn" type="button" disabled>我来压缩</button>
+                  </div>
                 </section>
               </div>
             </div>
@@ -743,6 +760,25 @@
         </main>
       
       
+      <section id="pageAgentLibrary" class="plugins-page page-view hidden" aria-label="智能体库">
+        <header id="agentLibraryDetail" class="agent-library-detail hidden">
+          <div class="agent-library-detail-copy"><h2 id="agentLibraryName"></h2><p id="agentLibraryDescription"></p></div>
+          <div class="agent-library-detail-actions">
+            <button id="agentLibraryRemove" class="agent-library-remove" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="bin"><path d="M10 2H14M4 7H20M6 7H18V19C18 20.6569 16.6569 22 15 22H9C7.34315 22 6 20.6569 6 19V7Z"/></svg><span>移除</span></button>
+            <button id="agentLibraryCloseDetail" class="agent-library-close" type="button" aria-label="关闭智能体详情" title="关闭智能体详情"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          </div>
+        </header>
+        <section id="agentLibraryContent" class="agent-library-content plugin-skills-section code-review-pr-section hidden" aria-labelledby="agentLibraryPromptTitle">
+          <header class="code-review-pr-heading"><div class="code-review-pr-heading-main"><h2 id="agentLibraryPromptTitle">系统提示词</h2><button id="agentLibraryToggleView" type="button" class="ghost-btn code-review-pill" aria-controls="agentLibraryPrompt agentLibraryTools">工具暴露</button></div><div class="agent-library-heading-actions"><div class="agent-library-pill-group" role="group" aria-label="智能体编辑"><button id="agentLibraryEditPrompt" type="button" class="agent-library-pill-segment" title="在资源管理器中定位该智能体的系统提示词文件"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="folder-open"><path d="M6 15L7.4472 12.1056C7.786 11.428 8.4785 11 9.2361 11L19.9978 11C21.4451 11 22.4132 12.4897 21.8254 13.8123L19.6032 18.8123C19.2822 19.5345 18.5659 20 17.7756 20L4 20C2.8954 20 2 19.1046 2 18L2 6C2 4.8954 2.8954 4 4 4L7.3787 4C7.7765 4 8.158 4.158 8.4393 4.4393L9.5607 5.5607C9.842 5.842 10.2235 6 10.6213 6L17 6C18.1046 6 19 6.8954 19 8L19 11"/></svg><span>修改系统提示词</span></button><button id="agentLibraryEditTools" type="button" class="agent-library-pill-segment" title="调整工具暴露"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="wrench"><path d="M18.682 8.8536L20.2678 7.2678C20.4553 7.0802 20.7097 6.9749 20.9749 6.9749C21.4902 6.9749 21.9211 7.3664 21.9703 7.8794C21.9901 8.0857 22 8.2928 22 8.5C22 12.0899 19.0899 15 15.5 15C11.9101 15 9 12.0899 9 8.5C9 4.9101 11.9101 2 15.5 2C15.7072 2 15.9143 2.0099 16.1206 2.0297C16.6336 2.0789 17.0251 2.5098 17.0251 3.0251C17.0251 3.2903 16.9198 3.5447 16.7322 3.7322L15.1464 5.318C14.6776 5.7869 14.4142 6.4227 14.4142 7.0858C14.4142 8.4665 15.5335 9.5858 16.9142 9.5858C17.5773 9.5858 18.2131 9.3224 18.682 8.8536ZM15.3955 14.9992C15.3688 14.9987 15.342 14.9985 15.3152 14.9985C13.9891 14.9985 12.7173 15.5253 11.7797 16.463L7.1213 21.1213C6.5587 21.6839 5.7956 22 5 22C3.3431 22 2 20.6569 2 19C2 18.2044 2.3161 17.4413 2.8787 16.8787L7.537 12.2203C8.4747 11.2827 9.0015 10.0109 9.0015 8.6848C9.0015 8.658 9.0013 8.6312 9.0008 8.6045"/></svg><span>调整工具暴露</span></button></div></div></header>
+          <div id="agentLibraryPrompt" class="msg-body agent-library-prompt"></div>
+          <div id="agentLibraryTools" class="agent-library-tools hidden" aria-live="polite"></div>
+        </section>
+        <div class="workbench-empty-stage">
+          <div class="workbench-empty-visual" aria-hidden="true"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" data-keyline-icon="library-big"><path d="M13 11.1294L13 20C13 21.1046 12.1046 22 11 22L8 22L8 2L11 2C11.6982 1.9997 12.346 2.3636 12.7088 2.9602L15.1873 2.1085C15.3964 2.0367 15.6161 2 15.8373 2C16.6913 2 17.4511 2.5423 17.7286 3.3501L22.8915 18.3752C22.9633 18.5844 23 18.804 23 19.0252C23 19.8793 22.4577 20.6391 21.6499 20.9166L18.8127 21.8915C18.6036 21.9633 18.3839 22 18.1627 22C17.3087 22 16.5489 21.4577 16.2714 20.6499L13 11.1294ZM6 22L3 22C1.8954 22 1 21.1046 1 20L1 4C1 2.8954 1.8954 2 3 2L6 2L6 22Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"/></svg></div>
+          <div class="workbench-empty-copy"><span>管理或移除你创建的智能体</span></div>
+        </div>
+      </section>
+
       <section id="pageCodeReview" class="plugins-page page-view hidden" aria-label="代码审查">
         <div id="codeReviewEmpty" class="workbench-empty-stage code-review-empty">
           <div class="workbench-empty-visual" aria-hidden="true"><svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.31 9.31 0 0 1 12 6.94c.85 0 1.71.12 2.51.34 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.25 10.25 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></svg></div>
@@ -840,14 +876,15 @@
         <div class="capability-dialog-shell">
           <header class="capability-dialog-head">
             <div>
-              <h3 id="pluginInstallTitle">安装 Yan Agent 官方社区插件</h3>
+              <h3 id="pluginInstallTitle">安装插件</h3>
             </div>
             <button id="pluginInstallCloseBtn" class="capability-dialog-close" type="button" aria-label="关闭安装插件弹窗">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
             </button>
           </header>
           <div class="capability-dialog-body plugin-install-body">
-            <input id="pluginInstallInput" class="plugin-install-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入官方市场插件名称" aria-label="官方插件名称" />
+            <input id="pluginInstallInput" class="plugin-install-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入插件名称，或 GitHub 仓库地址（owner/YanPlugin-xxx）" aria-label="插件名称或仓库地址" />
+            <div id="pluginInstallPreview" class="plugin-install-preview" hidden></div>
             <p class="plugin-install-warning">请再次核查你安装的插件没有安全问题，因为它将跑在本机上，危险的插件会引起 Yan Agent 甚至是你的电脑的损坏，或泄露你的本机数据。</p>
             <p id="pluginInstallError" class="plugin-install-error" role="alert" hidden></p>
             <div class="plugin-install-actions">
@@ -1021,6 +1058,7 @@
       <!-- ===== Right Sidebar ===== -->
       <aside id="rightSidebar" class="right-sidebar">
         <div id="rightSidebarTabbar" class="rs-tabbar">
+          <button id="rightSidebarNewTask" class="rs-tabbar-btn rs-fullscreen-new-task" type="button" title="在当前工作区新聊天" aria-label="在当前工作区新聊天" hidden></button>
           <div id="rightSidebarTabOverflowWrap" class="rs-tab-overflow-wrap hidden">
             <button id="rightSidebarTabOverflowBtn" class="rs-tabbar-btn rs-tab-overflow-btn" type="button" title="显示已隐藏的标签页" aria-label="显示已隐藏的标签页" aria-haspopup="menu" aria-controls="rightSidebarTabOverflowMenu" aria-expanded="false">
               <span id="rightSidebarTabOverflowCount" class="rs-tab-overflow-count" aria-hidden="true">0</span>
@@ -1034,6 +1072,7 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
               </button>
           </div>
+          <div id="rightSidebarTaskActions" class="rs-task-actions" hidden></div>
           <button id="rightSidebarFocusBtn" class="rs-tabbar-btn right-sidebar-focus-toggle" type="button" title="全屏显示右侧面板" aria-label="全屏显示右侧面板" aria-controls="rightSidebar" aria-pressed="false">
             <span class="rs-focus-icon-shell" aria-hidden="true">
               <svg class="rs-focus-icon expand" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H20.5C20.77614 3 21 3.22386 21 3.5V10M10 21H3.5C3.22386 21 3 20.77614 3 20.5V14" fill="none"/></svg>
@@ -1088,43 +1127,40 @@
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
                       </button>
                       <div class="browser-settings-menu hidden" data-browser-role="settings-menu" role="menu">
+                        <div class="browser-menu-main">
                         <div class="browser-zoom-row" role="group" aria-label="页面缩放">
-                          <span>缩放</span>
+                          <span class="browser-menu-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="search-2-plus"><path d="M19 11C19 15.4183 15.4183 19 11 19C6.5817 19 3 15.4183 3 11C3 6.5817 6.5817 3 11 3C15.4183 3 19 6.5817 19 11ZM17 17L21 21M8 11L14 11M11 8L11 14"/></svg><span>缩放</span></span>
                           <div class="browser-zoom-pill"><button type="button" data-browser-zoom="out" aria-label="缩小">−</button><button class="browser-zoom-value" type="button" data-browser-zoom="reset" title="恢复自动缩放">100%</button><button type="button" data-browser-zoom="in" aria-label="放大">+</button></div>
                           <button type="button" data-browser-zoom="reset" aria-label="重置缩放" title="重置缩放">↻</button>
                         </div>
                         <div class="browser-settings-divider"></div>
-                        <button class="browser-settings-item" type="button" data-browser-menu="composer" role="menuitem">隐藏输入框</button>
+                        <button class="browser-settings-item" type="button" data-browser-menu="passwords" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="user-key"><path d="M9 4C10.6569 4 12 5.3431 12 7C12 8.6569 10.6569 10 9 10C7.3432 10 6 8.6569 6 7C6 5.3431 7.3432 4 9 4ZM10 21L3 21C2.4477 21 2 20.5523 2 20C2 16.6863 4.6863 14 8 14L10 14M18 19C18 20.1046 17.1046 21 16 21C14.8954 21 14 20.1046 14 19C14 17.8954 14.8954 17 16 17C17.1046 17 18 17.8954 18 19ZM17.4142 17.5858L21.5 13.5M20.4393 14.5607L22 16.1214"/></svg><span>密码和自动填充</span></button>
+                        <button class="browser-settings-item" type="button" data-browser-menu="downloads" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="download"><path d="M12 3V14M8 10L12 14L16 10M4 18V19C4 20.1046 4.89543 21 6 21H18C19.1046 21 20 20.1046 20 19V18"/></svg><span>下载</span></button>
+                        <button class="browser-settings-item" type="button" data-browser-menu="history" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="clock-4"><path d="M12 6L12 12L16.3301 14.5M12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2Z"/></svg><span>历史记录</span></button>
+                        <button class="browser-settings-item" type="button" data-browser-menu="clear" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="bin-2"><path d="M10 2H14M4 7H20M6 7H18V19C18 20.6569 16.6569 22 15 22H9C7.34315 22 6 20.6569 6 19V7ZM10 11L10 18M14 11L14 18" fill="none"/></svg><span>清除浏览数据</span></button>
                         <div class="browser-settings-divider"></div>
-                        <button class="browser-settings-item" type="button" data-browser-menu="passwords" role="menuitem">密码和自动填充</button>
-                        <button class="browser-settings-item" type="button" data-browser-menu="downloads" role="menuitem">下载</button>
-                        <button class="browser-settings-item" type="button" data-browser-menu="history" role="menuitem">历史记录</button>
-                        <button class="browser-settings-item" type="button" data-browser-menu="clear" role="menuitem">清除浏览数据</button>
-                        <div class="browser-settings-divider"></div>
-                        <button class="browser-settings-item" type="button" data-browser-menu="settings" role="menuitem">浏览器设置</button>
+                        <button class="browser-settings-item" type="button" data-browser-menu="settings" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="cog"><path d="M12 4C16.4182 4 20 7.58 20 12M12 4C7.5818 4 4 7.58 4 12M12 4V2M20 12C20 16.42 16.4182 20 12 20M20 12H22M20 12H14M12 20C7.5818 20 4 16.42 4 12M12 20V22M4 12H2M14 12C14 10.9 13.1046 10 12 10C10.8954 10 10 10.9 10 12C10 13.1 10.8954 14 12 14C13.1046 14 14 13.1 14 12ZM7 3.35L8 5.08L10.8366 10M16 18.94L17 20.67M3.3373 7L5.0693 8M18.9257 16L20.6578 17M3.3422 17L5.0743 16M18.9307 8L20.6628 7M7 20.67L8 18.94L10.854 14M16 5.08L17 3.35"/></svg><span>设置</span></button>
+                        </div>
+                        <section class="browser-history-view" hidden aria-label="历史记录">
+                          <header class="browser-history-header"><strong>历史记录</strong><button class="task-bar-icon-btn" type="button" data-browser-history-manage title="管理和删除历史记录" aria-label="管理和删除历史记录"></button></header>
+                          <div class="browser-history-list" aria-live="polite"></div>
+                        </section>
                       </div>
                     </div>
                   </div>
                 </div>
                 <div class="browser-empty-state active" data-browser-role="empty-state" aria-hidden="false">
                   <div class="side-start-content">
-                    <h2>工具<span class="side-start-hint" aria-keyshortcuts="Alt+C">（按 Alt+C 以关闭所有标签页）</span></h2>
-                    <div class="side-start-tools" role="group" aria-label="工具">
+                    <label class="side-start-search">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+                      <input data-browser-role="start-url" type="text" placeholder="搜索或输入网址" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <h2>启动<span class="side-start-hint" aria-keyshortcuts="Alt+C">（按 Alt+C 以关闭所有标签页）</span></h2>
+                    <div class="side-start-tools" role="group" aria-label="启动">
                       <button type="button" data-start-tool="files"><span data-start-icon="files" aria-hidden="true"></span><span>文件</span></button>
                       <button type="button" data-start-tool="review"><span data-start-icon="review" aria-hidden="true"></span><span>审阅</span></button>
-                      <button type="button" data-start-tool="browser"><span data-start-icon="browser" aria-hidden="true"></span><span>浏览器</span></button>
                       <button type="button" data-start-tool="interjection"><span data-start-icon="interjection" aria-hidden="true"></span><span>侧边聊天</span></button>
                     </div>
-                    <h2 class="side-start-recommend-heading">推荐</h2>
-                    <div class="side-start-sites">
-                      <button type="button" data-start-url="https://www.google.com/"><img src="assets/site-google.ico" alt="" /><span>Google</span></button>
-                      <button type="button" data-start-url="https://www.bing.com/"><img src="assets/site-bing.ico" alt="" /><span>Microsoft 必应</span></button>
-                      <button type="button" data-start-url="https://www.baidu.com/"><img src="assets/site-baidu.ico" alt="" /><span>百度</span></button>
-                    </div>
-                    <section class="side-start-recent-section" hidden>
-                      <h2 class="side-start-recent-heading">最近</h2>
-                      <div class="side-start-recent" aria-label="最近浏览的网页"></div>
-                    </section>
                   </div>
                 </div>
                 <div class="browser-loading-state" data-browser-role="loading-state" role="status" aria-live="polite" aria-hidden="true">
@@ -1156,22 +1192,10 @@
                   </div>
                 </div>
                 <div class="browser-agent-takeover" data-browser-role="agent-takeover" aria-hidden="true">
-                  <div class="browser-agent-input-shield" data-browser-role="agent-input-shield" tabindex="-1" aria-label="Agent 正在操控此网页"></div>
                   <div class="browser-agent-cursor" data-browser-role="agent-cursor" aria-hidden="true">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                       <path d="M8.3184 20.5112L3.0341 3.9139C2.8602 3.3677 3.3816 2.8558 3.9268 3.0373L20.5197 8.5617C21.1361 8.7669 21.1671 9.6243 20.5672 9.8732L13.4774 12.8146C13.3157 12.8817 13.1848 13.0065 13.1107 13.1647L9.6254 20.596C9.3541 21.174 8.5121 21.1195 8.3184 20.5112Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" stroke="none"/>
                     </svg>
-                  </div>
-                  <div class="browser-agent-control-label" data-browser-role="agent-control-label">
-                    <span>Yan Agent正在操控Browser</span>
-                    <button class="browser-agent-control-label-button" type="button" tabindex="0" aria-label="Browser 手势，点击后由用户接管" title="用户接管 Browser">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M7 11V6a2 2 0 0 1 4 0v5" />
-                        <path d="M11 10V4a2 2 0 0 1 4 0v7" />
-                        <path d="M15 10V6a2 2 0 0 1 4 0v8" />
-                        <path d="M7 10.5V9a2 2 0 0 0-4 0v4.5c0 5 3 8 8 8h1c4.4 0 8-3.6 8-8v-1" />
-                      </svg>
-                    </button>
                   </div>
                 </div>
                 <div class="browser-x-scrollbar" data-browser-role="x-scrollbar" data-scrollable="false" aria-label="页面横向滚动" role="scrollbar" tabindex="0" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
@@ -1453,6 +1477,7 @@
 </button>
 <div class="settings-nav-group-label" role="presentation">实验室功能</div>
 <button class="sheet-nav-btn" type="button" role="tab" data-tab="intelligent-ui" title="Intelligent UI" aria-controls="tab-intelligent-ui" id="settings-tab-intelligent-ui" tabindex="-1" aria-selected="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="flask-conical"><path d="M10.5 2L13.5 2C14.0523 2 14.5 2.4477 14.5 3L14.5 7.7741C14.5 7.9228 14.5332 8.0697 14.5971 8.204L19.8035 19.1403C20.4353 20.4675 19.4675 22 17.9976 22L6.0024 22C4.5325 22 3.5647 20.4675 4.1965 19.1403L9.4029 8.204C9.4668 8.0697 9.5 7.9228 9.5 7.7741L9.5 3C9.5 2.4477 9.9477 2 10.5 2ZM8 2L16 2M4.7394 18L19.2606 18"/></svg><span class="sheet-nav-text">Intelligent UI</span></button>
+<button class="sheet-nav-btn" type="button" role="tab" data-tab="code-mode" aria-controls="tab-code-mode" id="settings-tab-code-mode" tabindex="-1" aria-selected="false"><span class="code-mode-grip" aria-hidden="true"></span><span class="sheet-nav-text">Code-Mode</span></button>
             </nav>
           </aside>
           <div class="sheet-content" tabindex="0" role="region" aria-labelledby="settingsSectionTitle">
@@ -1478,6 +1503,14 @@
     <p>支持保存的小程序会在本机保留近期选择与进度。操作不会自动通知 Agent；需要继续执行时，请将结果发送到聊天。</p>
     <p>从下一轮生效。计划与只读模式 暂不创建；关闭后仍可查看历史小程序。</p>
   </div></div>
+</section>
+<section id="tab-code-mode" class="tab-panel" role="tabpanel" aria-labelledby="settings-tab-code-mode" aria-hidden="true">
+  <div class="general-settings-group">
+    <div class="settings-form-section general-card general-setting-row">
+      <div class="settings-group-heading"><h3 id="codeModeLabel">启用 Code-Mode</h3></div>
+      <input type="checkbox" id="codeModeEnabled" class="switch" data-experiment-setting="codeMode" aria-labelledby="codeModeLabel" />
+    </div>
+  </div>
 </section>
 <section id="tab-remote" class="tab-panel" role="tabpanel" aria-labelledby="settings-tab-remote" aria-hidden="true"></section>
             <section id="tab-api" class="tab-panel" role="tabpanel" aria-labelledby="settings-tab-api" aria-hidden="true">
@@ -1726,13 +1759,7 @@
                   </section>
                 </dialog>
               </section>
-              <section class="nested-sessions-settings-section nested-sessions-style-section" aria-labelledby="nestedSessionsStyleTitle" hidden>
-                <h2 id="nestedSessionsStyleTitle">选择适合你的 Nested Sessions 样式</h2>
-                <div class="nested-sessions-style-grid" role="radiogroup" aria-label="Nested Sessions 样式">
-                  <label class="nested-style-card is-selected"><input type="radio" name="nestedSessionsStyle" value="tree" checked><span class="nested-style-preview"><img src="assets/nested-sessions-current-window.png" alt="在当前 Yan Agent 左侧任务树中打开子会话"></span><span class="nested-style-copy"><strong>继续在当前Yan Agent里打开</strong></span></label>
-                  <label class="nested-style-card"><input type="radio" name="nestedSessionsStyle" value="grid"><span class="nested-style-preview"><img src="assets/nested-sessions-multiple-windows.png" alt="多个独立 Yan Agent 窗口平铺显示子会话"></span><span class="nested-style-copy"><strong>新建多个Yan Agent窗口</strong></span></label>
-                </div>
-              </section>
+              <p class="nested-panel-help">点击 Agent 消息中的子会话入口，在侧边面板标签页中查看和继续聊天。</p>
               <section class="nested-sessions-settings-section nested-subagent-model-section" aria-labelledby="nestedSubagentModelTitle">
                 <div class="nested-enable-row">
                   <div><h2 id="nestedSubagentModelTitle">子代理模型设置</h2><p>子代理派发时使用的模型，可选范围与主模型一致；默认跟随主模型。</p></div>
@@ -1753,10 +1780,6 @@
                   <div class="settings-form-section general-card general-setting-row">
                     <div class="settings-group-heading"><h3>开机自启动</h3></div>
                     <div class="general-row-actions"><button id="generalStartupApps" class="conn-pill" type="button">打开启动应用</button><input type="checkbox" id="generalLaunchAtLogin" class="switch" data-local-setting="launchAtLogin" aria-label="开机自启动" disabled /></div>
-                  </div>
-                  <div class="settings-form-section general-card general-setting-row">
-                    <div class="settings-group-heading"><h3>开机动画</h3></div>
-                    <input type="checkbox" id="generalStartupAnimation" class="switch" data-general-setting="startupAnimation" aria-label="开机动画" checked />
                   </div>
                   <div class="settings-form-section general-card general-setting-row">
                     <div class="settings-group-heading"><h3>压缩本地较早的聊天记录</h3><p>无损压缩超过 30 天未更新的本地聊天文件，节省磁盘空间。</p></div>
@@ -2247,6 +2270,28 @@
     </dialog>
 
     <!-- ===== Generic confirmation ===== -->
+  <dialog id="agentToolsDialog" class="capability-dialog agent-tools-dialog" aria-labelledby="agentToolsTitle">
+    <div class="capability-dialog-shell">
+      <header class="capability-dialog-head">
+        <div><h3 id="agentToolsTitle">更改工具暴露</h3></div>
+        <button id="agentToolsCloseBtn" class="capability-dialog-close" type="button" aria-label="关闭更改工具暴露">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="agent-tools-body">
+        <div class="agent-tools-tabs" role="tablist" aria-label="工具类型">
+          <button id="agentToolsTabTools" class="agent-tools-tab" type="button" role="tab" aria-selected="true" aria-controls="agentToolsPanel" data-agent-tools-tab="tools"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="wrench"><path d="M18.682 8.8536L20.2678 7.2678C20.4553 7.0802 20.7097 6.9749 20.9749 6.9749C21.4902 6.9749 21.9211 7.3664 21.9703 7.8794C21.9901 8.0857 22 8.2928 22 8.5C22 12.0899 19.0899 15 15.5 15C11.9101 15 9 12.0899 9 8.5C9 4.9101 11.9101 2 15.5 2C15.7072 2 15.9143 2.0099 16.1206 2.0297C16.6336 2.0789 17.0251 2.5098 17.0251 3.0251C17.0251 3.2903 16.9198 3.5447 16.7322 3.7322L15.1464 5.318C14.6776 5.7869 14.4142 6.4227 14.4142 7.0858C14.4142 8.4665 15.5335 9.5858 16.9142 9.5858C17.5773 9.5858 18.2131 9.3224 18.682 8.8536ZM15.3955 14.9992C15.3688 14.9987 15.342 14.9985 15.3152 14.9985C13.9891 14.9985 12.7173 15.5253 11.7797 16.463L7.1213 21.1213C6.5587 21.6839 5.7956 22 5 22C3.3431 22 2 20.6569 2 19C2 18.2044 2.3161 17.4413 2.8787 16.8787L7.537 12.2203C8.4747 11.2827 9.0015 10.0109 9.0015 8.6848C9.0015 8.658 9.0013 8.6312 9.0008 8.6045"/></svg><span>Tools</span></button>
+          <button id="agentToolsTabMcp" class="agent-tools-tab" type="button" role="tab" aria-selected="false" aria-controls="agentToolsPanel" data-agent-tools-tab="mcp"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-keyline-icon="monitor-2-plus"><path d="M12 3L5 3C3.3431 3 2 4.3431 2 6L2 14C2 15.6569 3.3431 17 5 17L19 17C20.6569 17 22 15.6569 22 14L22 13M12 17L12 21M8 21L16 21M19 3L19 9M16 6L22 6"/></svg><span>MCP</span></button>
+        </div>
+        <div id="agentToolsPanel" class="agent-tools-list" role="tabpanel" aria-live="polite"></div>
+      </div>
+      <footer class="agent-tools-footer">
+        <button id="agentToolsCancelBtn" class="secondary-btn agent-tools-footer-btn" type="button">取消</button>
+        <button id="agentToolsConfirmBtn" class="primary-btn agent-tools-footer-btn" type="button">确认</button>
+      </footer>
+    </div>
+  </dialog>
+
     <div id="genericConfirmModal" class="overlay hidden">
       <div class="perm-dialog generic-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="genericConfirmTitle" aria-describedby="genericConfirmDesc">
         <h3 id="genericConfirmTitle" class="perm-dialog-title">确认操作</h3>
@@ -2264,9 +2309,12 @@
   <link rel="stylesheet" href="browser-error.css">
   <script src="fatal-error.js"></script><script src="webui/vendor/lucide.min.js"></script>
   <script src="browser-annotations.js"></script>
+  <link rel="stylesheet" href="browser-phone-shell.css">
+  <script src="browser-phone-shell.js"></script>
   <script src="browser-agent.js"></script>
   <script src="browser-errors.js"></script>
   <script src="skill-market.js"></script>
+  <script src="agent-library-tools.js"></script>
   <script src="i18n.js"></script>
   <script src="../lib/thinking-text.js"></script>
   <script src="../lib/protocol-text.js"></script>
@@ -2312,11 +2360,14 @@
   <link rel="stylesheet" href="intelligent-ui.css">
   <script src="vendor/openui/intelligent-ui-i18n.js"></script>
   <script src="intelligent-ui.js"></script>
+  <link rel="stylesheet" href="code-mode.css">
+  <script src="code-mode.js"></script>
   <link rel="stylesheet" href="project-files.css">
   <script src="vendor/project-file-highlight.js"></script>
   <script src="project-file-editor.js"></script>
   <script src="project-file-find.js"></script>
   <script src="project-file-breadcrumb.js"></script>
+  <script src="document-preview.js"></script>
   <script src="project-files.js"></script>
   <script src="run-outcome.js"></script>
   <script src="agent-work-segments.js"></script>
@@ -2446,7 +2497,7 @@
       <div class="whats-new-body" tabindex="-1">
         <div class="whats-new-hero">
           <img class="whats-new-hero-logo" src="assets/logo.png" alt="" aria-hidden="true" />
-          <p class="whats-new-version" id="titlebarWhatsNewVersion">Yan Agent v1.8.0 Beta3-RC1</p>
+          <p class="whats-new-version" id="titlebarWhatsNewVersion">Yan Agent v2.0.0 Beta2-RC3</p>
         </div>
         <div class="whats-new-notes" id="titlebarWhatsNewNotes"></div>
       </div>
@@ -2467,14 +2518,25 @@
         <img class="about-dialog-mark about-dialog-logo-dark" src="assets/logo.png" alt="Yan Agent" />
         <img class="about-dialog-mark about-dialog-logo-light" src="assets/logo-light.png" alt="Yan Agent" />
         <p class="about-dialog-name">Yan Agent</p>
-        <p class="about-dialog-version" id="titlebarAboutVersion">版本 1.8.0 Beta3-RC1</p>
-        <p class="about-dialog-date" id="titlebarAboutDate">发布于 2026年10月28日</p>
+        <p class="about-dialog-version" id="titlebarAboutVersion">版本 2.0.0 Beta2-RC3</p>
+        <p class="about-dialog-date" id="titlebarAboutDate">发布于 2026年12月12日</p>
       </div>
       <footer class="about-dialog-foot">
         <button class="about-dialog-ok" type="button" data-about-dialog-close autofocus>确定</button>
       </footer>
     </div>
   </dialog>
+  <dialog id="runningMainSessionsDialog" aria-labelledby="runningMainSessionsHeading">
+    <header><h2 id="runningMainSessionsHeading">正在进行的主会话</h2><button type="button" class="task-bar-icon-btn" data-close aria-label="关闭">×</button></header>
+    <div class="running-main-session-rows"></div>
+  </dialog>
+  <script src="nested-task-nav.js"></script>
+  <script src="nested-session-panels.js"></script>
+  <script src="running-main-sessions.js"></script>
+  <script src="message-code.js"></script>
+  <script src="panel-message-dock.js"></script>
+  <script src="preview-playback.js"></script>
+  <script src="ui-extensions.js"></script>
   <script src="renderer.js"></script>
   <script src="welcome-meadow.js"></script>
   <script src="code-review.js"></script>
@@ -2484,6 +2546,7 @@
   <script src="agent-catalog.js"></script>
   <script src="composer-plugins.js"></script>
   <script src="composer-config.js"></script>
+  <script src="composer-picker-scroll.js"></script>
   <link rel="stylesheet" href="agent-presets.css">
   <script src="agent-presets.js"></script>
   <script src="plugin-examples.js"></script>

@@ -10,10 +10,11 @@ const { createRunContext } = require('./helpers/run-context.cjs');
 const enabled = { intelligentUiEnabled: true, runId: 'turn-1', intelligentUiAvailable: true };
 
 test('experiments are opt-in, including malformed persisted values', () => {
-  for (const value of [undefined, null, {}, { intelligentUi: 'true' }, { intelligentUi: 1 }]) {
-    assert.equal(normalizeExperiments(value).intelligentUi, false);
+  for (const value of [undefined, null, {}, { intelligentUi: 'true', codeMode: 'true' }, { intelligentUi: 1, codeMode: 1 }]) {
+    assert.deepEqual(normalizeExperiments(value), { intelligentUi: false, codeMode: false });
   }
   assert.equal(normalizeExperiments({ intelligentUi: true }).intelligentUi, true);
+  assert.deepEqual(normalizeExperiments({ codeMode: true }), { intelligentUi: false, codeMode: true });
 });
 
 test('creation policy is per turn, excludes restricted surfaces and does not invent an extra model round', () => {
@@ -41,12 +42,13 @@ test('dispatch uses authoritative saved opt-in, not stale or forged client reque
   for (const optIn of [false, true]) {
     const fixture = createRunContext(t);
     fixture.config.memory = { enabled: false };
-    fixture.config.experiments = { intelligentUi: optIn };
+    fixture.config.experiments = { intelligentUi: optIn, codeMode: !optIn };
     fixture.ctx.mcpRuntimeConfig.getOpenCodeCapabilityContext = () => ({ mcpServers: [{ id: 'yan_session' }], yanBrowserAvailable: false });
-    const result = await startRun(fixture.ctx, { runId: `ui-${optIn}`, prompt: '比较不同参数', intelligentUiEnabled: !optIn });
+    const result = await startRun(fixture.ctx, { runId: `ui-${optIn}`, prompt: '比较不同参数', intelligentUiEnabled: !optIn, codeModeEnabled: optIn });
     assert.equal(result.ok, true);
     const dispatched = fixture.calls.provider[0].request;
     assert.equal(dispatched.intelligentUiEnabled, optIn);
+    assert.equal(dispatched.codeModeEnabled, !optIn);
     assert.equal(fixture.ctx.openCodeActiveRuns.get(`ui-${optIn}`).intelligentUiAllowed, optIn);
     assert.equal(dispatched.scheduled, undefined);
     assert.equal(fixture.calls.provider.length, 1);

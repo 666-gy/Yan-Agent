@@ -2,8 +2,9 @@
 window.YanWorkSegments = (() => {
   const liveToolRows = new WeakMap();
   function statistics(timeline) {
+    timeline = window.YanCodeMode.childTimeline(timeline);
     const results = new Map(timeline.filter(i => i.type === 'tool_result').map(i => [i.callId, i]));
-    const seen = new Set(), files = new Map(), mcps = new Set();
+    const seen = new Set(), files = new Map(), mcps = new Set(), images = new Map();
     let commands = 0, failed = 0, browser = false, computer = false;
     for (const item of timeline) {
       if (item.type !== 'tool_call') continue;
@@ -17,6 +18,12 @@ window.YanWorkSegments = (() => {
       browser ||= resolveToolUi(item.name).groupKey === 'server:yan-browser';
       computer ||= isComputerControlCall(item);
       const mcp = genericMcpName(item.name); if (mcp) mcps.add(mcp);
+      if (result && !bad && !result.interrupted) {
+        for (const source of imageReadSourcesForTool(item.name, item.args || {})) {
+          const path = source.assetId ? 'asset:' + source.assetId : 'file:' + String(source.filePath || '').replace(/\\/g,'/').toLowerCase();
+          if (!images.has(path)) images.set(path, source);
+        }
+      }
       commands++; if (bad) failed++;
       if (!['write','edit','patch'].includes(action) || !result || bad || result.interrupted) continue;
       for (const file of mutationFileRows(item.name,item.args,result.output,result.metadata,true)) {
@@ -27,7 +34,7 @@ window.YanWorkSegments = (() => {
         files.set(normalized,old);
       }
     }
-    return {commands,failed,browser,computer,mcps:[...mcps],files:files.size,additions:[...files.values()].reduce((n,f)=>n+f.additions,0),deletions:[...files.values()].reduce((n,f)=>n+f.deletions,0)};
+    return {commands,failed,browser,computer,mcps:[...mcps],files:files.size,additions:[...files.values()].reduce((n,f)=>n+f.additions,0),deletions:[...files.values()].reduce((n,f)=>n+f.deletions,0),images:[...images.values()]};
   }
   function statsMarkup(stats, final = false) {
     const parts = [`运行了${stats.commands}条命令（${stats.failed}个失败）`];
@@ -40,20 +47,50 @@ window.YanWorkSegments = (() => {
     if (stats.files && stats.deletions) html += ` <span class="run-change-del">-${stats.deletions}</span>`;
     return html;
   }
+  const batchSummaryKeys = new WeakMap();
+  function updateBatchSummary(summary, stats) {
+    const text = statsMarkup(stats, true);
+    const key = JSON.stringify([text, stats.images]);
+    if (batchSummaryKeys.get(summary) === key) return;
+    const line = document.createElement('span');
+    line.className = 'work-summary-line';
+    line.innerHTML = text;
+    if (stats.images.length) {
+      const trail = document.createElement('span');
+      trail.className = 'work-image-trail';
+      trail.append(...stats.images.map(createReadImageThumbnail));
+      line.append('，', trail);
+    }
+    summary.replaceChildren(line);
+    summary.classList.toggle('has-work-images', stats.images.length > 0);
+    batchSummaryKeys.set(summary, key);
+  }
   function render(body, timeline, status, fallback, summaryStarted, mode, fullTimeline = timeline) {
     body.dataset.workSegments = 'true';
     const stats = statistics(fullTimeline);
     // Creator output is answer content even while tool history is collapsed.
-    fullTimeline = window.YanIntelligentUi?.projectTimeline(fullTimeline, status) || fullTimeline;
-    timeline = window.YanIntelligentUi?.projectTimeline(timeline, status) || timeline;
+    const projectUi = list => window.YanIntelligentUi?.projectTimeline(
+      window.YanCodeMode.childTimeline(list, window.YanIntelligentUi.isTool, true), status) || list;
+    const source = fullTimeline, visibleSource = timeline;
+    let dispatch = false;
+    fullTimeline = window.YanNestedTaskNav.projectTimeline(projectUi(fullTimeline), () => { dispatch = true; });
+    window.YanNestedTaskNav.track(body, dispatch ? () => render(body, visibleSource, status, fallback, summaryStarted, mode, source) : null);
+    timeline = window.YanNestedTaskNav.projectTimeline(projectUi(timeline));
     const working = status === 'working';
     // Preserve model-authored narration even when the tool history projection is capped.
-    const visible = fullTimeline.filter(i=>['text','question','permission','intelligent_ui'].includes(i.type));
-    const work = fullTimeline.filter(i=>!['text','question','permission','intelligent_ui','tool_result'].includes(i.type) && !(i.type==='progress' && i.variant==='agent-loader') && !(i.type==='tool_call' && isSubagentToolCall(i.name)));
+    // The live Js entry belongs to the running work process; once the run
+    // settles it folds into the collapsible history instead of sitting
+    // beside the final reply.
+    const visible = fullTimeline.filter(i=>['text','question','question_answer','permission','intelligent_ui'].includes(i.type)
+      || (working && i.type === 'tool_call' && i.name === 'yan_code_mode'));
+    const work = fullTimeline.filter(i=>!['text','question','question_answer','permission','intelligent_ui','tool_result'].includes(i.type) && !(i.type==='progress' && i.variant==='agent-loader') && !(i.type==='tool_call' && isSubagentToolCall(i.name)));
     const existing = new Map([...body.children].filter(e=>e.dataset.segmentKey).map(e=>[e.dataset.segmentKey,e]));
     const desired = [];
     const expanded = body.closest('.agent-run-header')?.dataset.workExpanded === 'true';
-    if (expanded || !working || visible.length || work.some(i => ['subagent_status', 'workflow_orchestration'].includes(i.type)) || (work.some(i => i.type === 'thinking') && !work.some(i => i.type === 'tool_call'))) {
+    // A retry before the first response is a status, not an empty work disclosure.
+    const retryOnly = working && !visible.length && work.length > 0
+      && work.every(item => item.type === 'progress' && item.openCodeKey?.startsWith('retry:'));
+    if (retryOnly || expanded || !working || visible.length || work.some(i => ['subagent_status', 'nested_session_status', 'workflow_orchestration'].includes(i.type)) || (work.some(i => i.type === 'thinking') && !work.some(i => i.type === 'tool_call'))) {
       // Work narration and compact tool batches are one optional projection.
       // Final replies and interactive requests remain visible independently.
       let batch = [];
@@ -94,10 +131,8 @@ window.YanWorkSegments = (() => {
             details.className = 'segment-details agent-work-history';
             row.append(summary, details);
           }
-          const html = calls.length
-            ? statsMarkup(statistics([...calls, ...calls.map(call => results.get(call.callId)).filter(Boolean)]), true)
-            : '思考过程';
-          if (row.firstElementChild.innerHTML !== html) row.firstElementChild.innerHTML = html;
+          const batchStats = statistics([...calls, ...calls.map(call => results.get(call.callId)).filter(Boolean)]);
+          updateBatchSummary(row.firstElementChild, batchStats);
           const batchItems = [...batch];
           const projectedKeys = new Set(timeline.map(item => item.openCodeKey || (item.callId ? item.type + ':' + item.callId : item)));
           const retained = batchItems.filter(item => projectedKeys.has(item.openCodeKey || (item.callId ? item.type + ':' + item.callId : item)));
@@ -131,15 +166,26 @@ window.YanWorkSegments = (() => {
         el.dataset.agentStage = final || working ? 'summary' : 'work';
         desired.push(el);
       };
-      fullTimeline.forEach((item, index) => {
-        if (item.type === 'subagent_status' || item.type === 'workflow_orchestration') {
+      if (retryOnly) {
+        const latest = work.at(-1);
+        append(latest, latest.openCodeKey, false);
+      } else fullTimeline.forEach((item, index) => {
+        if (item.type === 'tool_call' && item.name === 'yan_code_mode' && working) {
+          flush();
+          const entry = window.YanCodeMode.fromCall(item, results.get(item.callId), status);
+          append(entry, entry.openCodeKey, false);
+        } else if (item.type === 'nested_session_status') {
+          flush();
+          // Navigation remains available after the parent has finished, too.
+          append(item, item.openCodeKey, true);
+        } else if (item.type === 'subagent_status' || item.type === 'workflow_orchestration') {
           flush();
           // A delegated child is the run's live activity, so its row stays
           // visible while the parent works and folds back once the run settles.
           if (expanded || working) append(item, item.openCodeKey || 'subagent:' + index, false);
-        } else if (['text', 'question', 'permission', 'intelligent_ui'].includes(item.type)) {
+        } else if (['text', 'question', 'question_answer', 'permission', 'intelligent_ui'].includes(item.type)) {
           flush();
-          const final = item.stage === 'summary' || item.type !== 'text';
+          const final = item.stage === 'summary' || !['text', 'question_answer'].includes(item.type);
           if (expanded || working || final) append(item, item.openCodeKey || 'content:' + index, final);
         } else batch.push(item);
       });
@@ -166,7 +212,16 @@ window.YanWorkSegments = (() => {
       updateAgentTimelinePartElement(el,{type:'text',content:fallback,streaming:working},null,working?'running':'done',mode);
       el.dataset.segmentKey='fallback';el.dataset.agentStage='summary';desired.push(el);
     }
-    if (work.length) {
+    const last=work.at(-1);
+    // Before the first narration there is no batch: use the same disclosure.
+    if (last?.type === 'tool_call' && imageReadSourcesForTool(last.name, last.args).length) {
+      const key = 'live-image:' + (last.callId || last.openCodeKey || last.name);
+      const row = existing.get(key) || createAgentTimelinePartElement(last, mode);
+      const result = fullTimeline.findLast(i => i.type === 'tool_result' && i.callId === last.callId);
+      updateAgentTimelinePartElement(row,last,result,result ? 'done' : 'running',mode);
+      row.dataset.segmentKey = key; row.dataset.agentStage = 'summary';
+      desired.push(row);
+    } else if (last) {
       const expanded = body.closest('.agent-run-header')?.dataset.workExpanded === 'true';
       const el=existing.get('work-status') || document.createElement('div');
       el.dataset.segmentKey='work-status';el.dataset.agentStage='work';
@@ -179,7 +234,6 @@ window.YanWorkSegments = (() => {
       el.onkeydown=event=>{
         if(event.key==='Enter' || event.key===' ') { event.preventDefault();el.click(); }
       };
-      const last=work.at(-1);
       const controls=work.filter(i=>i.type==='tool_call' && (resolveToolUi(i.name).groupKey==='server:yan-browser' || isComputerControlCall(i) || genericMcpName(i.name) || isExternalAgentToolCall(i.name)));
       // Work-stage narration is rendered as its own row, so it never appears in
       // `work`; a control call followed by narration has still finished.
@@ -230,7 +284,6 @@ window.YanWorkSegments = (() => {
       const summaryAt=visible.findIndex(i=>i.type==='text' && i.stage==='summary');
       if(!working && summaryAt>=0) desired.splice(summaryAt,0,el);
       else desired.push(el);
-
     }
     const keep=new Set(desired);
     for(const el of [...body.children]) if(el.dataset.segmentKey && !keep.has(el)) el.remove();

@@ -233,7 +233,11 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
         triggerCenter: (triggerBox.left + triggerBox.right) / 2,
         composerTop: composerBox.top,
         compressLeft: compressBox.left,
-        compressTop: compressBox.top,
+        compressRight: compressBox.right,
+        compressCenterY: (compressBox.top + compressBox.bottom) / 2,
+        compressBorder: getComputedStyle(document.querySelector('#contextCompressBtn')).borderTopWidth,
+        compressRadius: getComputedStyle(document.querySelector('#contextCompressBtn')).borderTopLeftRadius,
+        hintBox: box('#contextRingHint'),
         panelTop: panelBox.top,
         panelLeft: panelBox.left,
         viewportWidth: window.innerWidth,
@@ -248,8 +252,11 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
     assert.ok(Math.abs(panel.center - panel.triggerCenter) <= 1, 'panel is anchored to the context pill');
     assert.ok(panel.bottom > panel.composerTop, 'panel overlaps the composer area');
     assert.ok(panel.panelLeft >= 0 && panel.panelLeft + panel.width <= panel.viewportWidth, 'panel stays inside the viewport');
-    assert.ok(panel.compressLeft - panel.panelLeft <= 20, 'compress action is at the panel left edge');
-    assert.ok(panel.compressTop - panel.panelTop <= 20, 'compress action is at the panel top edge');
+    assert.ok(panel.compressRight > panel.panelLeft + panel.width / 2, 'compress action sits on the right side of the panel');
+    assert.ok(panel.panelLeft + panel.width - panel.compressRight <= 22, 'compress action hugs the panel right padding');
+    assert.ok(Math.abs(panel.compressCenterY - (panel.hintBox.top + panel.hintBox.bottom) / 2) <= 3, 'compress action shares the compaction hint row');
+    assert.ok(parseFloat(panel.compressBorder) > 0.5, 'compress action keeps a visible pill border');
+    assert.equal(panel.compressRadius, '999px', 'compress action stays a pill');
 
     // Evidence frame: a live 45% reading shows the percentage, the fill and
     // the system/tools/messages breakdown together.
@@ -262,13 +269,16 @@ const evidenceDir = path.join(appRoot, '.yanagent', 'evidence');
     assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'false', 'Escape must keep the panel visible');
     await page.locator('.context-ring-title').click();
     await page.mouse.click(900, 200);
-    assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'false', 'outside clicks keep panel visible');
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'true', 'outside clicks close the panel');
 
     await page.evaluate(() => setContextRingPanelOpen(true));
     await page.waitForSelector('#contextRingPanel:not(.hidden)');
     await page.locator('#composer').click({ position: { x: 40, y: 20 } });
     await page.waitForTimeout(150);
-    assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'false', 'typing keeps status panel visible');
+    assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'true', 'typing outside the panel closes it');
+    await page.locator('#composerContext').click();
+    assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'false', 'the context trigger reopens the panel');
     await page.locator('#composerContext').click();
     assert.equal(await page.locator('#contextRingPanel').getAttribute('aria-hidden'), 'true');
 

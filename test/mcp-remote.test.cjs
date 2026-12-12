@@ -103,8 +103,10 @@ test('remote probe completes initialize -> initialized -> tools/list over JSON',
       return;
     }
     if (message.method === 'tools/list') {
+      const result = message.params.cursor === 'page/2' ? { tools: TOOLS.slice(1) }
+        : { tools: TOOLS.slice(0, 1), nextCursor: 'page/2' };
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: TOOLS } }));
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
       return;
     }
     response.writeHead(404);
@@ -117,8 +119,8 @@ test('remote probe completes initialize -> initialized -> tools/list over JSON',
       headers: { Authorization: 'Bearer probe' }
     });
     assert.equal(result.ok, true, result.error);
-    assert.equal(result.tools.length, 2);
-    assert.equal(result.tools[0].name, 'remote_ping');
+    assert.deepEqual(result.tools, TOOLS);
+    assert.equal(seen.filter(call => call.method === 'tools/list').length, 2);
     assert.equal(result.serverInfo.name, 'fake-remote');
 
     const initialized = seen.find(entry => entry.method === 'initialize');

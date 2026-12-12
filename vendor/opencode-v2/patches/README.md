@@ -1,29 +1,18 @@
-# Yan runtime fixes
+# Yan patches for OpenCode 2.4.2
 
-Base: OpenCode v2.0.27, exact commit in `../runtime.json`.
+The installer applies these patches to the commit and verifies the SHA-256
+digests recorded in [runtime.json](../runtime.json).
 
-`compaction-diagnostics.patch` preserves the actual `auto`, `overflow`, or
-`manual` trigger in event metadata (`yanContext`), together with the kernel's
-measured and estimated token counts, effective threshold, and context window.
-It does not change the threshold gate or the public auto/manual protocol.
-Started and completed events carry the metadata; completed checkpoints retain
-it for diagnosis. `test/kernel-v2-compaction-flow.test.cjs` exercises the shipped
-bundle against a local provider to check below-threshold behavior, threshold
-crossing, overflow recovery, and post-compaction context reads.
+| Patch | Desktop behavior |
+| --- | --- |
+| `v2.4.2-attachments.patch` | Preserve image data supplied by Yan as base64 through prompt admission. |
+| `v2.4.2-shell-settlement.patch` | Settle shell tool calls after durable publication. Propagate publication failures and compensate with an error when possible. |
+| `v2.4.2-session-history.patch` | Report the compaction trigger and context estimate, retain Code Mode step metadata for replay, handle model switches, and let Yan coordinate its child sessions. |
+| `v2.4.2-desktop-tools.patch` | Expose live MCP tool names to the desktop plugin and retain each tool's source server through registry transforms. |
+| `v2.4.2-code-mode.patch` | Run the existing `yan_code_mode` interface through the upstream Code Mode interpreter. Search and nested calls use the current request's authorized tool set. |
 
-`shell-settlement.patch` delays the in-memory settled flag until the durable
-Tool.Success event is published. If JSON validation/publication fails, the tool
-remains eligible for terminal error compensation. Failed error publications
-also remain unsettled. The runner propagates result publication failures
-instead of reporting a successful turn; ordinary tool errors remain available
-to the model for correction and continuation.
-
-The patch includes a regression test for failed durable publication. Yan's
-`test/shell-result-contract.e2e.cjs` additionally runs the shipped Node bundle,
-checks SQLite terminal tool state and the next model request, and injects invalid
-metadata through an isolated fixture plugin to verify compensation.
-
-The patch hash and shipped bundle hash are pinned in `../runtime.json`.
-`scripts/install-kernel-v2.cjs --rebuild` verifies the base and patch before
-building; tracked changes beyond this patch are rejected. Bun is a build tool
-only; the delivered runtime remains Node.
+Yan scripts run in the foreground. Files and network resources are accessed
+through approved tools. The desktop records up to 16 nested tool calls, projects
+bounded text receipts and passes selected native images to the model.
+`saveResult` and `loadResult` share up to 64 MiB of JSON per session and survive
+restart. Receipt and image references are scoped to the session.

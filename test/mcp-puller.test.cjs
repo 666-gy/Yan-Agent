@@ -179,6 +179,23 @@ test('official source text is the fallback introduction', () => {
   assert.equal(officialDescription({ evidence: { checks: [] } }), '');
 });
 
+test('local source verification counts every page and the MCP card reports the full count', async t => {
+  const source = path.join(tempDir(t, 'yan-mcp-probe-pages-'), 'server.cjs');
+  fs.writeFileSync(source, `const lines = require('node:readline').createInterface({ input: process.stdin });
+lines.on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize' ? { protocolVersion: '2024-11-05' } :
+    (params.cursor === 'page2' ? { tools: [{ name: 'last' }] } :
+      { tools: Array.from({ length: 40 }, (_, i) => ({ name: 'first_' + i })), nextCursor: 'page2' });
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});`);
+  const verified = await verifyMcpSource({ command: 'node', args: [source] }, { allowNetwork: false, liveTimeoutMs: 5000 });
+  assert.equal(verified.verified, true, verified.error);
+  assert.equal(verified.evidence.checks.find(check => check.kind === 'handshake').toolCount, 41);
+  assert.match(officialDescription(verified), /提供 41 个工具/);
+});
+
 test('package spec is read from the official launcher arguments', () => {
   assert.deepEqual(
     packageSpecFromCommand({ command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] }),
@@ -292,7 +309,7 @@ function startYanMcp(configPath, extraEnv = {}) {
   });
   return {
     request,
-    notify: method => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method })}\n`),
+    notify: (method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`),
     stop: () => { try { child.kill(); } catch {} }
   };
 }
@@ -389,6 +406,12 @@ test('yan_mcp installs, lists and removes a server over real JSON-RPC', async (t
 // ---------------------------------------------------------------------------
 
 test('bundled MCP-Puller Skill is installed and listed by the real load path', async (t) => {
+  const appEvents = new (require('node:events').EventEmitter)();
+  t.after(async () => {
+    const quit = new Promise(resolve => appEvents.once('quit', resolve));
+    appEvents.emit('before-quit', { preventDefault() {} });
+    await quit;
+  });
   const stubDataDir = tempDir(t, 'yan-main-stub-');
   // A real installation always has a config file; its presence is what makes
   // loadConfig run ensureBundledAgentSkills and seed bundled Skills.
@@ -406,8 +429,9 @@ test('bundled MCP-Puller Skill is installed and listed by the real load path', a
       isReady: () => false,
       requestSingleInstanceLock: () => true,
       setAppUserModelId: () => {},
-      on: () => {},
-      once: () => {},
+      on: appEvents.on.bind(appEvents),
+      once: appEvents.once.bind(appEvents),
+      quit: () => appEvents.emit('quit'),
       whenReady: () => new Promise(() => {}),
       commandLine: { appendSwitch: () => {}, appendArgument: () => {}, hasSwitch: () => false },
       isPackaged: false,
@@ -670,6 +694,37 @@ for (const state of [
     assert.match(result.result.structuredContent.results[0].detail, new RegExp(state?.error || state?.status || 'missing'));
   });
 }
+
+test('cancelling an activation releases its pending kernel request and keeps the MCP available', { timeout: 8000 }, async t => {
+  const directory = tempDir(t, 'yan-mcp-cancel-');
+  const configPath = writeConfig(directory, { mcpServers: [] });
+  let onStatus, onClose;
+  const statusStarted = new Promise(resolve => { onStatus = resolve; });
+  const statusClosed = new Promise(resolve => { onClose = resolve; });
+  const kernel = require('node:http').createServer((req, res) => {
+    if (req.method === 'POST') return res.end('true');
+    res.once('close', onClose);
+    onStatus();
+  });
+  await new Promise(resolve => kernel.listen(0, '127.0.0.1', resolve));
+  t.after(() => { kernel.closeAllConnections(); kernel.close(); });
+  const endpointsDir = path.join(directory, 'endpoints');
+  fs.mkdirSync(endpointsDir);
+  fs.writeFileSync(path.join(endpointsDir, 'kernel.json'), JSON.stringify({
+    url: `http://127.0.0.1:${kernel.address().port}`, username: 'test', password: 'test'
+  }));
+  const server = startYanMcp(configPath, { YAN_MCP_KERNEL_ENDPOINTS_DIR: endpointsDir });
+  t.after(() => server.stop());
+  const initialized = await server.request('initialize', {});
+  const activation = server.request('tools/call', { name: 'activate_mcp_server', arguments: { id: 'demo' } });
+  await statusStarted;
+  server.notify('notifications/cancelled', { requestId: initialized.id + 1 });
+  const reply = await activation;
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.structuredContent.error, /abort/i);
+  await statusClosed;
+  assert.deepEqual((await server.request('ping', {})).result, {});
+});
 
 test('activate_mcp_server reports no running kernel when nothing is published', async (t) => {
   const directory = tempDir(t, 'yan-mcp-activate-none-');

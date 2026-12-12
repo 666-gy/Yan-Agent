@@ -69,18 +69,18 @@ test('preparation reports missing configuration and environment without exposing
   const prepared = f.store.prepare(f.store.get(p.id), { ...process.env, YAN_PLUGIN_MISSING_KEY_TEST: 'private-secret' });
   assert.equal(prepared.ready, true); assert.ok(!JSON.stringify(prepared).includes('private-secret'));
 });
-test('in-flight revision stays pinned until explicit activation adopts the upgrade', t => {
+test('upgrade rejects stale resources and activation adopts the new bytes', t => {
   const f = fixture(t); f.alter(m => { m.configuration = { label: { label: 'Label' } }; });
   f.install(); f.store.update('yan-text-kit', { enabled: true, configuration: { label: 'old' } });
   const a = createPluginSessions(f.dataDir, f.directory, 'session-a'); const old = a.activate('yan-text-kit');
   f.alter(m => { m.version = '2.0.0'; }); fs.writeFileSync(path.join(f.source, 'instructions.md'), 'VERSION_TWO');
   f.install(); f.store.update('yan-text-kit', { configuration: { label: 'new' } });
-  assert.ok(!a.resource(old, 'instructions').text.includes('VERSION_TWO'));
+  assert.throws(() => a.resource(old, 'instructions'), /插件已更新/);
   const upgraded = a.activate('yan-text-kit');
   assert.notEqual(upgraded.digest, old.digest);
   assert.equal(upgraded.configuration.label, 'new');
   assert.ok(a.resource(upgraded, 'instructions').text.includes('VERSION_TWO'));
-  assert.throws(() => a.resource(old, 'instructions'), /撤销/);
+  assert.throws(() => a.resource(old, 'instructions'), /插件已更新/);
   const b = createPluginSessions(f.dataDir, f.directory, 'session-b'); const next = b.activate('yan-text-kit');
   assert.equal(next.version, '2.0.0'); assert.equal(next.configuration.label, 'new');
   assert.notEqual(next.name, old.name); assert.throws(() => b.authorize(old), /当前会话/);
@@ -107,6 +107,48 @@ test('real stdio gateway lists actual schemas, validates arguments and executes;
   assert.deepEqual(JSON.parse(result.content[0].text), { characters: 13, words: 3, lines: 2 });
   f.store.update(binding.id, { enabled: false }); await assert.rejects(gateway.call(tools[0].name, { text: 'no' }), /禁用/);
 });
+test('long computer tool names fit the model wire and still dispatch to the exact native name', {
+  skip: process.platform !== 'win32' || process.arch !== 'x64'
+}, async t => {
+  const f = fixture(t);
+  const nativeName = 'set_agent_cursor_enabled';
+  f.alter(manifest => { manifest.id = 'yan-computer-use'; });
+  const server = path.join(f.source, 'server.cjs');
+  // The fixture only executes an exact match on the native name.
+  fs.writeFileSync(server, fs.readFileSync(server, 'utf8').replaceAll('text_stats', nativeName));
+  f.store.install(f.source, f.store.preview(f.source).digest, { officialUpdate: {
+    source: 'https://api.github.com/repos/trycua/cua/releases?per_page=100'
+  } });
+  f.store.update('yan-computer-use', { enabled: true });
+  const binding = createPluginSessions(f.dataDir, f.directory, 'long-name').activate('yan-computer-use');
+  const gateway = createGateway({ ...f, sessionId: 'long-name', pluginId: binding.id, token: binding.token });
+  f.cleanups.push(() => gateway.close());
+  const [tool] = await gateway.start();
+  assert.ok((binding.name + '_computer_' + nativeName).length > 64);
+  assert.match(binding.name + '_' + tool.name, /^[a-zA-Z0-9_-]{1,64}$/);
+  assert.ok(tool.description.includes(' / ' + nativeName + ']'));
+  const result = await gateway.call(tool.name, { text: 'hello' });
+  assert.equal(JSON.parse(result.content[0].text).characters, 5);
+});
+test('updated MCP code runs from the new package and old gateway refuses further calls', async t => {
+  const f = fixture(t); f.install(); f.store.update('yan-text-kit', { enabled: true });
+  const sessions = createPluginSessions(f.dataDir, f.directory, 'upgrade-mcp');
+  const old = sessions.activate('yan-text-kit');
+  const gateway = createGateway({ ...f, sessionId: 'upgrade-mcp', pluginId: old.id, token: old.token });
+  f.cleanups.push(() => gateway.close());
+  const tools = await gateway.start();
+  assert.equal(JSON.parse((await gateway.call(tools[0].name, { text: 'abc' })).content[0].text).characters, 3);
+  const server = path.join(f.source, 'server.cjs');
+  fs.writeFileSync(server, fs.readFileSync(server, 'utf8').replace('characters: [...text].length', 'characters: 2026'));
+  f.alter(m => { m.version = '2.0.0'; }); f.install();
+  await assert.rejects(gateway.call(tools[0].name, { text: 'abc' }), /插件已更新/);
+  const binding = sessions.activate(old.id);
+  const next = createGateway({ ...f, sessionId: 'upgrade-mcp', pluginId: binding.id, token: binding.token });
+  f.cleanups.push(() => next.close());
+  const nextTools = await next.start();
+  assert.equal(JSON.parse((await next.call(nextTools[0].name, { text: 'abc' })).content[0].text).characters, 2026);
+});
+
 test('resource chunks are lossless and pinned to their owner', t => {
   const f = fixture(t); const content = '文本abc'.repeat(12000); fs.writeFileSync(path.join(f.source, 'instructions.md'), content);
   f.install(); f.store.update('yan-text-kit', { enabled: true });
@@ -201,15 +243,20 @@ test('broken packages remain removable and can be disabled; corrupt registry fai
   f.store.remove(item.id); assert.equal(f.store.list().length, 0);
   fs.writeFileSync(path.join(f.store.root, 'registry.json'), '{'); assert.throws(() => f.store.list());
 });
-test('remote gateway negotiates, carries its session and declared secret, then forwards results', async t => {
+test('remote gateway follows every catalog page and routes the last tool with session auth', async t => {
   const f = fixture(t); const seen = [];
+  const definition = { description: 'Echo', annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } };
+  const firstPage = Array.from({ length: 200 }, (_, i) => ({ ...definition, name: 'tool_' + i }));
   const server = http.createServer((req, res) => {
     let raw = ''; req.on('data', chunk => { raw += chunk; }); req.on('end', () => {
-      const message = JSON.parse(raw); seen.push({ method: message.method, headers: req.headers });
+      const message = JSON.parse(raw); seen.push({ method: message.method, headers: req.headers, params: message.params });
       res.setHeader('content-type', 'application/json'); res.setHeader('mcp-session-id', 'session-one');
       if (message.id === undefined) { res.statusCode = 202; res.end(); return; }
       const result = message.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'remote-test', version: '1' } }
-        : message.method === 'tools/list' ? { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } }] }
+        : message.method === 'tools/list' ? (message.params.cursor === 'next/opaque'
+          ? { tools: [{ ...definition, name: 'echo', description: 'Native documentation. '.repeat(180) + 'Final usage note.' }] }
+          : { tools: firstPage, nextCursor: 'next/opaque' })
           : { content: [{ type: 'text', text: message.params.arguments.value }] };
       res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
     });
@@ -223,7 +270,12 @@ test('remote gateway negotiates, carries its session and declared secret, then f
   const s = createPluginSessions(f.dataDir, f.directory, 'remote'); const binding = s.activate('yan-text-kit');
   const gateway = createGateway({ ...f, sessionId: 'remote', pluginId: binding.id, token: binding.token });
   f.cleanups.unshift(() => gateway.close());
-  const tools = await gateway.start(); const result = await gateway.call(tools[0].name, { value: 'actual-result' });
+  const tools = await gateway.start();
+  assert.equal(tools.length, 201);
+  assert.deepEqual(tools.at(-1).annotations, definition.annotations);
+  assert.match(tools.at(-1).description, /Final usage note\.$/);
+  const result = await gateway.call(tools.at(-1).name, { value: 'actual-result' });
+  assert.equal(seen.at(-1).params.name, 'echo');
   assert.equal(result.content[0].text, 'actual-result'); assert.equal(seen[0].headers.authorization, 'Bearer unit-test-secret');
   assert.equal(seen.at(-1).headers['mcp-session-id'], 'session-one');
   assert.ok(!JSON.stringify(f.store.list()).includes('unit-test-secret'));

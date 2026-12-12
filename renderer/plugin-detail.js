@@ -15,6 +15,8 @@ window.YanPluginDetails = (() => {
     const actions = current ? `${toggle('toggle', `启用 ${item.name}`, current.enabled, false)}${remove}` : `<button type="button" class="capability-circle-btn skill-action-btn" data-plugin-action="install" title="安装 ${escapeAttr(item.name)}（灰度）" aria-label="安装 ${escapeAttr(item.name)}（灰度）">${download}</button>`;
     const link = (kind, label) => info[kind] ? `<button type="button" class="plugin-info-link icon-btn" data-plugin-action="link" data-link-kind="${kind}" title="${escapeAttr(label)}" aria-label="${escapeAttr(label)}">${external}</button>` : '<span class="plugin-info-missing">—</span>';
     const rows = [
+      ['安装状态', state],
+      ...(item.repository ? [['仓库', escapeHtml(item.repository)], ['来源', item.catalogSource === 'community' ? 'GitHub 社区 · 未经官方审核' : '官方市场']] : []),
       ['功能', escapeHtml(info.capabilities?.join(', ') || '未声明')],
       ['开发者', escapeHtml(info.developer || item.author || '未声明')],
       ['类别', escapeHtml(group)], ['版本', `<span class="plugin-version-actions"><span>${escapeHtml(current?.version || item.version || '—')}</span>${current ? '<button type="button" class="conn-pill" data-plugin-action="check-update">检查更新</button>' : ''}</span>`],

@@ -57,3 +57,20 @@ test('a file URL with an encoded basename still protects the shared file', (t) =
   purgeSessionArtifacts({ sessionsDir, filesDir, record, cleanupPlan: { paths: [file], assets: [], workspaces: [workspace] } });
   assert.equal(fs.existsSync(file), true);
 });
+
+test('named images shared by asset ID survive cleanup and are removed with their last session', t => {
+  const { root, sessionsDir } = fixture(t);
+  const id = 'b'.repeat(32);
+  const directory = path.join(root, 'generated-images', id);
+  fs.mkdirSync(directory);
+  const file = path.join(directory, '大肥鱼.png');
+  fs.writeFileSync(file, 'image');
+  const record = { id: 'sess_target0003', messages: [{ assetId: id, filePath: file }] };
+  const shared = path.join(sessionsDir, 'sess_other0003.json');
+  fs.writeFileSync(shared, JSON.stringify({ messages: [{ assetId: id }] }));
+  purgeSessionArtifacts({ sessionsDir, record });
+  assert.ok(fs.existsSync(file));
+  fs.unlinkSync(shared);
+  purgeSessionArtifacts({ sessionsDir, record: { id: record.id, messages: [{ assetId: id }] } });
+  assert.ok(!fs.existsSync(directory));
+});

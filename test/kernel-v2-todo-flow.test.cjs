@@ -59,6 +59,12 @@ test('real V2 todo tool persists, streams, recovers after restart, clears and is
   assert.deepEqual(tools.map(call => call.ok), [true, true, false], 'invalid duplicate IDs must fail without overwriting the plan');
   assert.equal(created.events.some(event => event.type === 'permission.asked'), false, 'todo never requires a permission prompt');
   const sessionID = created.result.openCodeSessionId;
+  const creationBodies = requests.filter(request => request.mode === 'create').map(request => request.body);
+  const systems = creationBodies.map(body => body.messages.filter(message => message.role === 'system'));
+  assert.match(systems[0][0].content, /^You are Yan Agent\./);
+  assert.doesNotMatch(JSON.stringify(systems), /You are an AI agent running in OpenCode|You are opencode,/);
+  for (const system of systems) assert.deepEqual(system, systems[0], 'plan updates must not rewrite the system prefix');
+  for (const body of creationBodies) assert.doesNotMatch(JSON.stringify(body.messages), /Current Yan task plan/, 'visible tool results need no duplicate plan reminder');
   const pid = adapter.status().pid;
   await adapter.transport.stop();
   const resumed = await run('resume', sessionID, true);
@@ -66,12 +72,14 @@ test('real V2 todo tool persists, streams, recovers after restart, clears and is
   assert.deepEqual(resumed.result.todos, plan('completed'));
   assert.deepEqual(resumed.events.find(event => event.type === 'todo.updated').properties.todos, plan('completed'));
   const resumePrompt = JSON.stringify(requests.find(request => request.mode === 'resume').body.messages);
-  assert.match(resumePrompt, /Current Yan task plan/);
+  assert.match(resumePrompt, /Inspect existing implementation/);
+  assert.doesNotMatch(resumePrompt, /Current Yan task plan/, 'restart retains the committed tool result');
   const isolated = await run('isolated');
   assert.deepEqual(isolated.result.todos, []);
   assert.equal(isolated.events.some(event => event.type === 'todo.updated'), false);
   const child = await adapter.client.session.create({ parentID: sessionID });
   const childResult = await run('child', child.id);
+  assert.ok(!requests.some(({ body }) => body.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('<background-result kind="subagent"'))), 'Yan manages child completion without sending a second wake to its parent');
   assert.deepEqual(childResult.result.todos, []);
   for (const request of requests.filter(request => request.mode === 'child')) {
     assert.equal(request.body.tools?.some(tool => /todowrite$/.test(tool.function?.name)), false, 'children must not see the todo tool');
@@ -93,7 +101,7 @@ test('real V2 todo tool persists, streams, recovers after restart, clears and is
   await adapter.transport.stop();
   const bashContinuation = await run('bash-after-finish', sessionID, true);
   assert.deepEqual(bashContinuation.result.todos, finished.result.todos, 'Bash continuation retains completed 3/3');
-  assert.match(JSON.stringify(requests.find(request => request.mode === 'bash-after-finish').body.messages.filter(message => message.role === 'system')), /Current Yan task plan/);
+  assert.doesNotMatch(JSON.stringify(requests.find(request => request.mode === 'bash-after-finish').body.messages.filter(message => message.role === 'system')), /Current Yan task plan/);
   for (const name of ['after-finish', 'after-finish-again']) {
     const next = await run(name, sessionID);
     assert.deepEqual(next.result.todos, [], 'new turns must not inherit a completed checklist');

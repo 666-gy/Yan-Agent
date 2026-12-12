@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font: 13px system-ui, sans-serif; }
+body { margin: 0; background: #737373; }
+nav { position: sticky; top: 0; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 8px; background: Canvas; color: CanvasText; }
+button { font: inherit; }
+canvas { display: block; width: 100%; height: auto; }
+canvas[hidden] { display: none; }

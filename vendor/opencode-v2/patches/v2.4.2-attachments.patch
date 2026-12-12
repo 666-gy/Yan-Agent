@@ -1,0 +1,43 @@
+diff --git a/packages/core/src/image.ts b/packages/core/src/image.ts
+index a19d3fa..01e2512 100644
+--- a/packages/core/src/image.ts
++++ b/packages/core/src/image.ts
+@@ -64,7 +64,7 @@ const layer = Layer.effect(
+         autoResize: true,
+         maxWidth: 2_000,
+         maxHeight: 2_000,
+-        maxBase64Bytes: 5 * 1024 * 1024,
++        maxBase64Bytes: 2 * 1024 * 1024,
+       }),
+       editor: (editor) => ({
+         configure: (limits) => {
+diff --git a/packages/core/src/session/prompt.ts b/packages/core/src/session/prompt.ts
+index acfd7ac..9e69a43 100644
+--- a/packages/core/src/session/prompt.ts
++++ b/packages/core/src/session/prompt.ts
+@@ -53,7 +53,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
+   })
+   const input = event.prompt
+   const files = input.files
+-    ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
++    ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 1 })
+     : undefined
+   const requested = input.skills
+   const selected = yield* Effect.gen(function* () {
+@@ -136,14 +136,14 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
+         )
+       : resolved.bytes
+   const normalized = yield* normalizeImageAttachment(input, Buffer.from(content).toString("base64"), mime)
+-  return FileAttachment.create({
++  return yield* Effect.try({ try: () => FileAttachment.create({
+     data: normalized.data,
+     mime: normalized.mime,
+     source: resolved.source,
+     name: input.name ?? resolved.name,
+     description: input.description,
+     mention: input.mention,
+-  })
++  }), catch: () => new AttachmentError({ uri: label, message: `Invalid attachment encoding: ${label}` }) })
+ })
+ 
+ const normalizeImageAttachment = Effect.fn("SessionPrompt.normalizeImageAttachment")(function* (

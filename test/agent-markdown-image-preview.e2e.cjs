@@ -89,6 +89,34 @@ function fileUrl(filePath) {
     await page.locator('.agent-output-link').first().click();
     await page.waitForTimeout(100);
     assert.deepEqual(await page.evaluate(() => globalThis.__fileLinkCalls.map(call => call.filePath)), [fileUrl(txtPath)]);
+    const generatedDir = path.join(profile, 'YanData', 'generated-images');
+    const assetName = 'c3409e8443bd5c9ac992c6f400a3490c.png';
+    const generatedPath = path.join(generatedDir, assetName);
+    fs.mkdirSync(generatedDir, { recursive: true });
+    fs.writeFileSync(generatedPath, Buffer.from(pngBase64, 'base64'));
+    const namedDir = path.join(generatedDir, assetName.slice(0, 32));
+    fs.mkdirSync(namedDir);
+    const namedPath = path.join(namedDir, '大肥鱼端盆求 token.png');
+    fs.copyFileSync(generatedPath, namedPath);
+    await page.evaluate(async ({ generatedPath, assetName, namedPath }) => {
+      const blank = await api.createSession(true, '');
+      await loadSession(blank.id);
+      if (state.currentSession.workspace) throw new Error('Expected a Blank session');
+      const content = '![哭着求 token 的大肥鱼](<' + namedPath + '>)';
+      renderMessages([{ role: 'assistant', content, ts: Date.now() }]);
+      setEmptyState(false);
+      if (!renderMarkdown('![鲸鱼](<' + generatedPath + '>)').includes('>鲸鱼</a>')) throw new Error('Angle-wrapped path failed');
+      if (!renderMarkdown('[鲸鱼](<' + generatedPath + '>)').includes('>鲸鱼</a>')) throw new Error('Text link failed');
+      if (!renderMarkdown('![](<' + generatedPath + '>)').includes('<img ')) throw new Error('Unlabelled embed failed');
+      if (renderMarkdown('![其他](C:/another/generated-images/' + assetName + ')').includes('<img ')) throw new Error('Unexpected external embed');
+    }, { generatedPath, assetName, namedPath });
+    const generatedLink = page.getByRole('link', { name: '哭着求 token 的大肥鱼', exact: true });
+    assert.equal(await generatedLink.count(), 1);
+    assert.equal(await generatedLink.getAttribute('href'), fileUrl(namedPath));
+    assert.equal(await generatedLink.locator('img').count(), 0);
+    await generatedLink.click();
+    await page.waitForFunction(() => document.querySelector('.image-overlay')?.open && document.querySelector('.image-overlay-image')?.naturalWidth === 1);
+    assert.equal(await page.evaluate(() => globalThis.__fileLinkCalls.length), 1);
     assert.deepEqual(errors, []);
     console.log('PASS: Agent Markdown screenshots open the image viewer; plain local files still open the files panel');
   } finally {

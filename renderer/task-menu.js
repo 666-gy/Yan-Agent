@@ -53,13 +53,19 @@ window.YanTaskMenu = (() => {
   const arrow = svg('M7 17 17 7M7 7h10v10');
   const chevron = svg('m9 6 6 6-6 6');
   function persistUnread() { localStorage.setItem(unreadKey, JSON.stringify([...unread])); }
+  function clearNestedUnread(sessions) {
+    if (!unread.size) return;
+    let changed = false;
+    for (const session of sessions) if (session.nested?.parentId && unread.delete(session.id)) changed = true;
+    if (changed) persistUnread();
+  }
   function markRead(id) {
-    if (!id || !unread.delete(id)) return false;
+    if (window.yan?.nestedPanelSessionId || !id || !unread.delete(id)) return false;
     persistUnread();
     return true;
   }
   function markUnread(id) {
-    if (!id || unread.has(id)) return false;
+    if (window.yan?.nestedPanelSessionId || !id || unread.has(id)) return false;
     unread.add(id);
     persistUnread();
     return true;
@@ -250,6 +256,7 @@ window.YanTaskMenu = (() => {
     hasUnread: () => unread.size > 0,
     markRead,
     markUnread,
+    clearNestedUnread,
     markCompleted
   });
 })();

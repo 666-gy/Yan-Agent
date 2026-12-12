@@ -1,0 +1,18 @@
+.browser-phone-shell {
+  position:absolute; transform-origin:top left; border-radius:59px; pointer-events:none;
+  background:linear-gradient(105deg,#a9aba9,#404342 2%,#babcb9 17%,#565958 39%,#bbbdbb 66%,#434646 91%,#a0a29f 99%);
+  box-shadow:inset 0 0 0 1px #595d5b,inset 0 0 0 2px #cbcdca,0 8px 18px -10px #23292360;
+}
+.browser-phone-shell::before { content:"";position:absolute;inset:4px;border-radius:55px;background:#121414;box-shadow:inset 0 0 0 1px #040505 }
+.phone-acceptance .browser-webview { clip-path:inset(0 round 0 0 48px 48px) }
+.browser-phone-shell .bp-key { position:absolute;left:-3px;width:4px;border-radius:2px 0 0 2px;background:linear-gradient(90deg,#606462,#c2c5c1,#4f5351) }
+.bp-key.mute { top:147px;height:22px }.bp-key.up { top:194px;height:49px }.bp-key.down { top:258px;height:49px }.browser-phone-shell .bp-key.power { top:220px;height:81px;left:auto;right:-3px;transform:rotate(180deg) }
+.browser-phone-shell .bp-band { position:absolute;inset:86px 0 auto;height:3px;border-inline:4px solid #535756 }.bp-band.low { top:auto;bottom:86px }
+.bp-status { color-scheme:light dark;position:absolute;inset:11px 11px auto;box-sizing:border-box;height:53px;border-radius:48px 48px 0 0;background:light-dark(#f7f3e9,#000);color:light-dark(#161717,#fff);display:flex;align-items:center;justify-content:space-between;padding:4px min(8.7%,34px) 0 min(13.3%,52px);font:600 16.5px/1 'Segoe UI',sans-serif;letter-spacing:-.35px;font-variant-numeric:tabular-nums }
+.bp-island { position:absolute;top:12px;left:50%;transform:translateX(-50%);width:min(30.5%,119px);height:34px;border-radius:18px;background:#050505;box-shadow:inset 0 0 0 1px light-dark(#050505,#171717) }
+.bp-island::after { content:"";position:absolute;right:12px;top:13px;width:8px;height:8px;border-radius:50%;background:radial-gradient(circle at 38% 34%,#172232,#0a0e16 40%,#050505 75%) }
+.bp-indicators { display:flex;align-items:center;gap:6px }.bp-indicators svg { display:block;fill:currentColor }.bp-wifi.offline { opacity:.3 }
+.bp-battery { --bp-level:0%;--bp-fill:light-dark(#272828,#eaeaea);position:relative;width:25.5px;height:13.4px;border-radius:4px;margin-right:2.5px;background:linear-gradient(to right,var(--bp-fill) var(--bp-level),#494949 var(--bp-level));color:white;text-align:center;font:700 12px/13.4px Arial,sans-serif }
+.bp-battery::after { content:"";position:absolute;left:calc(100% + .6px);top:4.6px;width:1.8px;height:4.4px;border-radius:0 2px 2px 0;background:#656565 }
+.bp-battery b { display:block;background:linear-gradient(to right,light-dark(white,#111) var(--bp-level),white var(--bp-level));background-clip:text;color:transparent }
+.bp-battery.charging { --bp-fill:light-dark(#308746,#63bd68) }.bp-battery.charging b { padding-right:6px;color:white;background:none }.bp-battery.charging.full b { font-size:10.25px }.bp-battery svg { display:none;position:absolute;top:1.4px;right:.3px }.bp-battery.charging svg { display:block }

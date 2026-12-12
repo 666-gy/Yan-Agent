@@ -108,15 +108,16 @@
       const wav = await a.recording.stop(a.max);
       if (a.token !== generation) return;
       if (a.stream) await rpc('streamFinish', { requestId: a.id }).catch(() => {});
-      const r = await rpc('transcribe', { requestId: a.id, audio: wav });
+      const sendOriginal = document.getElementById('callOriginalAudio')?.checked === true;
+      const r = await rpc('transcribe', { requestId: a.id, audio: wav }).catch(error => { if (!sendOriginal) throw error; return {}; });
       if (a.token !== generation) return;
       active = null;
-      const text = r.text?.trim();
+      const text = r.text?.trim() || (sendOriginal ? '（未获得转写，请根据本轮原声回答；未收到音频时请说明。）' : '');
       if (!text) { label('未识别到语音'); if (enabled) void start(); return; }
       render({ id: a.id, role: 'user', text, final: true }); label('Yan 正在回复'); center(true);
       waiting = true;
       let reply;
-      try { reply = await window.voiceCall.utterance(text, window.YanCallSharing === true); }
+      try { reply = await window.voiceCall.utterance(text, window.YanCallSharing === true, sendOriginal ? wav : undefined); }
       finally { waiting = false; if (a.token !== generation && enabled) void start(); }
       if (a.token !== generation) return;
       if (!reply.ok) throw Error(reply.error || '任务执行失败');

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 /build/setup-ui/*.exe
+/build/setup-ui/SetupVersion.g.cs
 *.log
 .DS_Store
 Thumbs.db
@@ -15,6 +16,9 @@ Thumbs.db
 .hallmark/
 .trae-html-share-packages/
 opencode-runtime/
+opencode-runtime-v2/
+.kernel-build/
+vendor/opencode-v2/node-runtime/
 .codegraph/
 .agents/
 backup/
@@ -32,6 +36,8 @@ __pycache__/
 .zcode/
 /tmp-update-renderer*.mjs
 
-opencode-runtime-v2/
-.kernel-build/
-vendor/opencode-v2/node-runtime/
+# Generated Windows helpers and icon resources
+/lib/native/*.exe
+/lib/native/cua-driver/*.exe
+/renderer/assets/logo-icons.dll
+/renderer/assets/logo-icons.res

@@ -182,6 +182,70 @@ test('GEML waits for a late signature but forwards signed chunks as soon as avai
  assert.equal(call.providerMetadata.google.thoughtSignature,'late');assert.equal(call.input,'{"content":"code"}');
 });
 
+test('GEML collects parallel calls and late signatures after an early finish marker', async () => {
+  for (const ending of ['data: [DONE]\n\n', '']) {
+    const first = { index: 0, id: 'first', function: { name: 'save', arguments: '{"content":"a"}' } };
+    const second = { index: 1, id: 'second', function: { name: 'connect', arguments: '{' } };
+    const chunks = [
+      packet({ tool_calls: [first] }, 'tool_calls'),
+      packet({ tool_calls: [{ id: 'first', extra_content: { google: { thought_signature: 'late' } } }] }),
+      packet({ tool_calls: [second] }, 'tool_calls'),
+      packet({ tool_calls: [{ id: 'second', function: { arguments: '}' } }] }),
+      { choices: [], usage: { prompt_tokens: 100, completion_tokens: 8, cached_tokens: 90 } },
+    ];
+    const provider = await create('geml', async () => new Response(chunks.map(event).join('') + ending,
+      { headers: { 'content-type': 'text/event-stream' } }));
+    const parallelTools = [...tools, { type: 'function', name: 'connect', inputSchema: { type: 'object', properties: {} } }];
+    const rows = await drain((await provider('gemini-4-neon').doStream({ prompt, tools: parallelTools })).stream);
+    const calls = rows.filter(part => part.type === 'tool-call');
+    assert.deepEqual(calls.map(call => [call.toolCallId, call.toolName, call.input]), [
+      ['first', 'save', '{"content":"a"}'], ['second', 'connect', '{}'],
+    ]);
+    assert.equal(calls[0].providerMetadata.google.thoughtSignature, 'late');
+    const finishes = rows.filter(part => part.type === 'finish');
+    assert.equal(finishes.length, 1);
+    assert.equal(finishes[0].finishReason.unified, 'tool-calls');
+    assert.equal(finishes[0].usage.inputTokens.cacheRead, 90);
+  }
+});
+
+test('GEML validates the entire tool batch before releasing any call', async () => {
+  const first = { index: 0, id: 'first', function: { name: 'save', arguments: '{}' }, extra_content: { google: { thought_signature: 'signed' } } };
+  const second = { index: 1, id: 'second', function: { name: 'save', arguments: '{' } };
+  for (const [tail, failure] of [
+    [[packet({ tool_calls: [second] }), packet({}, 'tool_calls')], /Incomplete or invalid tool arguments/],
+    [[packet({}, 'length'), packet({}, 'stop')], /Incomplete tool response \(length\)/],
+    [[packet({}, 'content_filter')], /Incomplete tool response \(content_filter\)/],
+    [[{ error: { message: 'fixture provider error' } }], /fixture provider error/],
+  ]) {
+    const chunks = [packet({ tool_calls: [first] }, 'tool_calls'), ...tail];
+    const provider = await create('geml', async () => new Response(chunks.map(event).join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }));
+    const { stream } = await provider('gemini-4-neon').doStream({ prompt, tools });
+    const calls = [];
+    await assert.rejects(async () => {
+      for await (const part of stream) if (part.type === 'tool-call') calls.push(part);
+    }, failure);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('GEML settles a held-open tool tail exactly once', { timeout: 2000 }, async () => {
+  const { relayChatStream } = await import('../lib/relay-chat-stream.mjs');
+  const tool = { index: 0, id: 'held', function: { name: 'save', arguments: '{}' } };
+  let cancelReason;
+  const source = new ReadableStream({
+    start(controller) { controller.enqueue(enc.encode(event(packet({ tool_calls: [tool] }, 'tool_calls')))); },
+    cancel(reason) { cancelReason = reason; },
+  });
+  const response = new Response(source, { headers: { 'content-type': 'text/event-stream' } });
+  const output = await relayChatStream(response, { googleSignatures: true, terminalGraceMs: 15 }).text();
+  assert.equal((output.match(/"id":"held"/g) || []).length, 1);
+  assert.equal((output.match(/"finish_reason":"tool_calls"/g) || []).length, 1);
+  assert.match(output, /data: \[DONE\]/);
+  assert.equal(cancelReason, 'yan-protocol-complete');
+});
+
 test('GPTL relay retains exact reasoning and replays it alongside tool results',async()=>{
  const wires=[];const thought='  exact relay thought\n保留换行\n';
  const provider=await create('gptl',async(_url,init)=>{wires.push(JSON.parse(init.body));return new Response(event(packet({reasoning_content:thought}))+event(packet({tool_calls:[{index:0,id:'c',function:{name:'save',arguments:'{}'}}]},'tool_calls'))+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});});

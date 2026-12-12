@@ -1,10 +1,9 @@
 'use strict';
 
-// Reuse the existing workspace control and handlers in the new-task composer.
-// Once submitted, return the same node to the task bar for its locked behavior.
 window.YanAgentShell = (() => {
-  let home = null;
-  document.getElementById('taskBarNewTask')?.addEventListener('click', async event => {
+  const fullscreenNewTask = document.getElementById('rightSidebarNewTask');
+  if (fullscreenNewTask) fullscreenNewTask.innerHTML = document.getElementById('taskBarNewTask').innerHTML;
+  for (const id of ['taskBarNewTask', 'rightSidebarNewTask']) document.getElementById(id)?.addEventListener('click', async event => {
     const button = event.currentTarget;
     if (button.disabled) return;
     button.disabled = true;
@@ -16,22 +15,20 @@ window.YanAgentShell = (() => {
 
   function sync(empty) {
     syncComposerPanel();
-    empty = empty && isBlankNewChat(state.currentSession);
-    const control = document.getElementById('taskBarFolderWrap');
-    const slot = document.getElementById('newTaskWorkspaceSlot');
+    const session = state.currentSession;
+    empty = empty && isBlankNewChat(session);
     const sheet = document.getElementById('newTaskWorkspace');
-    if (!control || !slot || !sheet) return;
-    if (!home) {
-      home = document.createComment('task workspace control');
-      control.before(home);
-    }
-    if (empty && control.parentElement !== slot) slot.appendChild(control);
-    if (!empty && control.parentElement === slot) home.after(control);
+    const ws = String(session?.workspace || '').trim();
+    const openFolder = document.getElementById('taskBarOpenFolder');
+    openFolder.disabled = !ws;
+    openFolder.title = ws ? '在文件资源管理器中打开工作区' : '当前任务未选择工作区';
+    if (session) document.getElementById('taskBarTitle').textContent = displaySessionTitle(session.title);
+    if (empty) document.getElementById('composerWorkspaceName').textContent = ws ? workspaceGroupLabel(ws) : '选择工作区';
     sheet.hidden = !empty;
     if (!empty) {
       window.YanAgentPresets?.close();
       document.getElementById('workspaceChoiceMenu')?.classList.add('hidden');
-      document.getElementById('taskBarFolder')?.setAttribute('aria-expanded', 'false');
+      document.getElementById('composerWorkspaceButton')?.setAttribute('aria-expanded', 'false');
     }
   }
 
@@ -54,6 +51,7 @@ window.YanAgentShell = (() => {
     const query = document.getElementById('workspaceChoiceSearch').value.trim().toLocaleLowerCase();
     const groups = new Map();
     for (const session of state.sessions) {
+      if (session.nested?.parentId || session.nestedWorkspace) continue;
       const workspace = String(session.workspace || '').trim();
       const key = workspaceGroupKey(workspace);
       if (!workspace || workspaceSidebarMeta[key]?.hidden) continue;
@@ -96,14 +94,14 @@ window.YanAgentShell = (() => {
     search.focus({ preventScroll: true });
   }
   document.getElementById('workspaceChoiceSearch')?.addEventListener('input', renderWorkspaceChoices);
-  document.getElementById('taskBarFolderWrap')?.addEventListener('focusout', event => {
+  document.getElementById('composerWorkspacePicker')?.addEventListener('focusout', event => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeWorkspaceChoiceMenu();
   });
 
   function menuKeyboard(event) {
-    const wrap = event.target.closest('#taskBarFolderWrap');
+    const wrap = event.target.closest('#composerWorkspacePicker');
     if (!wrap) return;
-    const trigger = document.getElementById('taskBarFolder');
+    const trigger = document.getElementById('composerWorkspaceButton');
     const menu = document.getElementById('workspaceChoiceMenu');
     if (!menu || !trigger.hasAttribute('aria-haspopup')) return;
     if (event.key === 'Escape') {

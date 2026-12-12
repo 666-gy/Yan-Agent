@@ -174,7 +174,6 @@
   }
   async function openFile(cache, path, force = false) {
     cache.selected = path;
-    if (!cache.open.includes(path)) cache.open.push(path);
     let tab = openRightSidebarTabs.find(tab => tab.type === 'files' && tab.filePath === path && tab.fileCacheKey === cache.key && (!tab.ownerSessionId || tab.ownerSessionId === cache.sessionId));
     if (tab && !tab.ownerSessionId) tab.ownerSessionId = cache.sessionId;
     if (!tab) {
@@ -313,6 +312,8 @@
         },
         onReference: selection => referenceSelection(cache, path, selection)
       });
+    } else if (['pdf', 'word', 'spreadsheet'].includes(file?.kind)) {
+      body = window.createDocumentPreview(file, path);
     } else if (file?.kind === 'image') { body.className = 'pf-image'; const image = document.createElement('img'); image.src = file.content; image.alt = path; image.onerror = () => { body.className = 'pf-welcome-host'; body.innerHTML = notice('无法预览此图片', '图片格式无法识别或图片已损坏，请在其他应用中打开。'); }; body.append(image); }
     else if (file?.kind === 'video') {
       body.className = 'pf-video';
@@ -363,7 +364,7 @@
     preview.scrollTop = preview.scrollLeft = 0;
   }
   function makeCache(key, session, root, rootToken = '') {
-    return { key, scopeKey: key, sessionId: session.id, ownerSessionId: rootToken ? session.id : '', root, rootToken, dirs: new Map(), pending: new Map(), files: new Map(), reads: new Map(), views: new Map(), expanded: new Set(), open: [], selected: '', treeOpen: true, generation: 0 };
+    return { key, scopeKey: key, sessionId: session.id, ownerSessionId: rootToken ? session.id : '', root, rootToken, dirs: new Map(), pending: new Map(), files: new Map(), reads: new Map(), views: new Map(), expanded: new Set(), selected: '', treeOpen: true, generation: 0 };
   }
   async function openLocal(path, { sessionId = state.currentSession?.id } = {}) {
     if (!sessionId || state.currentSession?.id !== sessionId) return false;
@@ -394,26 +395,7 @@
       el('.pf-entries').replaceChildren(); breadcrumb.render(); return;
     }
     if (!caches.has(scopeKey)) caches.set(scopeKey, makeCache(scopeKey, session, session.workspace || ''));
-    const scopeChanged = current && (current.scopeKey !== scopeKey || (current.ownerSessionId && current.ownerSessionId !== session.id));
-    if (scopeChanged) {
-      const wasFile = getActiveRightSidebarTab()?.type === 'files';
-      const outgoing = current;
-      for (let i = openRightSidebarTabs.length - 1; i >= 0; i--) {
-        const tab = openRightSidebarTabs[i];
-        if (!tab.filePath) continue;
-        if (!outgoing || tab.fileCacheKey === outgoing.key || (tab.ownerSessionId && tab.ownerSessionId === outgoing.sessionId)) {
-          openRightSidebarTabs.splice(i, 1);
-        }
-      }
-      for (const cache of caches.values()) {
-        if (cache.scopeKey !== scopeKey || (cache.ownerSessionId && cache.ownerSessionId !== session.id)) continue;
-        for (const path of cache.open) openRightSidebarTabs.push({ id: 'project-file-' + (++tabCounter), type: 'files', label: path.split('/').pop(), filePath: path, fileCacheKey: cache.key, ownerSessionId: session.id });
-      }
-      if (wasFile) {
-        const selected = caches.get(scopeKey).selected;
-        activeRightSidebarTab = openRightSidebarTabs.find(tab => tab.filePath === selected && tab.fileCacheKey === scopeKey && tab.ownerSessionId === session.id)?.id || createRightSidebarTab('files').id;
-      }
-    }
+    // The sidebar owns task-scoped tabs; only switch the shared preview's cache here.
     const active = getActiveRightSidebarTab();
     if (active?.type !== 'files') el('.pf-preview').querySelector('video')?.pause();
     const activeCache = caches.get(active?.fileCacheKey);
@@ -431,10 +413,6 @@
       current.selected = active.filePath || ''; renderDocument(); renderTree();
     }
     if (reopen && current.treeOpen) void refresh(current);
-  }
-  function closeTab(tab) {
-    const cache = caches.get(tab.fileCacheKey);
-    if (cache && tab.filePath) cache.open = cache.open.filter(path => path !== tab.filePath);
   }
   async function referenceSelection(cache, path, selection) {
     const sessionId = state.currentSession?.id;
@@ -514,5 +492,5 @@
     }
     closePending = false; return allowed;
   }
-  window.YanProjectFiles = { sync, openLocal, folderIcon, chevron, closeTab, icon, confirmClose, isTabDirty: tab => isDirty(caches.get(tab.fileCacheKey), tab.filePath) };
+  window.YanProjectFiles = { sync, openLocal, folderIcon, chevron, icon, confirmClose, isTabDirty: tab => isDirty(caches.get(tab.fileCacheKey), tab.filePath) };
 })();

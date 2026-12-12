@@ -8,11 +8,11 @@
 
 [中文](README.md) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.8.0-97cdcf)](https://github.com/ViaTumLab/Yan-Agent/releases)
+[![Version](https://img.shields.io/badge/version-2.0.0%20Beta2--RC3-97cdcf)](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D4)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[下载 Windows 版](https://github.com/ViaTumLab/Yan-Agent/releases) · [版本发布](https://github.com/ViaTumLab/Yan-Agent/releases) · [问题反馈](https://github.com/ViaTumLab/Yan-Agent/issues) · [官方网站](https://yanagent.top)
+[下载 Windows 版](https://github.com/666-gy/Yan-Agent/releases) · [版本发布](https://github.com/666-gy/Yan-Agent/releases) · [问题反馈](https://github.com/666-gy/Yan-Agent/issues) · [官方网站](https://yanagent.top)
 
 </div>
 
@@ -20,9 +20,13 @@
 
 Yan Agent 是一个开源的 Windows 桌面 AI 智能体。你提供目标、项目和可用的模型服务，它在真实工作区中读取文件、追踪问题、编辑代码、运行命令，并通过浏览器、测试和桌面工具验证结果。
 
-v1.8.0 把运行时迁移到 **Yan Kernel V2**，并加入 Agent 模式、嵌套会话、动态工作流编排与定时任务。项目、对话、子代理、浏览器、文件差异和工具执行，仍然围绕同一个任务展开：你可以随时查看进度、追加要求、检查产物，把精力留给真正需要自己判断的环节。
+**Yan Agent v2.0.0 Beta2-RC3** · [查看本版源码](https://github.com/666-gy/Yan-Agent/tree/source-v2.0.0-beta.2-rc.3) · [下载源码 ZIP](https://github.com/666-gy/Yan-Agent/releases/download/v2.0.0-beta.2-rc.3/Yan.Agent.Source.v2.0.0.Beta2-RC3.zip) · [安装包与差分更新](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)
 
-## v1.8.0 更新要点
+发布 RC3 安装包时，公开仓库仍是 1.8.0。该 Release 底部自动生成的两个 `Source code` 压缩包对应旧代码。请使用上面的 ZIP 或 `source-v2.0.0-beta.2-rc.3` 标签获取 RC3 源码。
+
+开发参考：[原生音视频输入与 Persistent](docs/native-media-and-persistent.md) · [界面扩展示例](examples/ui-extensions/README.md) · [内核与补丁](vendor/opencode-v2/UPSTREAM.md)
+
+## 核心能力
 
 | 能力 | 说明 |
 | --- | --- |
@@ -183,7 +187,7 @@ Yan 支持多连接和不同供应商的适配路径，包括 OpenAI、Anthropic
 
 图片查看与编辑支持缩放、标注、文字和评论；语音输入与朗读让输入、阅读多一种选择。聊天支持重命名、置顶、归档、引用和导出，重要产物可以通过链接直接打开。
 
-v1.8.0 还带来了新的系统标题栏、胶囊面板、开机动画、彩纸礼炮彩蛋、自动归档不活跃聊天与蓝点消息通知。你可以配置字体、字号、主题、壁纸、提示音和通知，让长时间工作更适合自己的习惯。记忆可以按会话独立开关，也可以在设置中统一管理。
+Yan 提供系统标题栏、胶囊面板、开机动画、彩纸礼炮彩蛋、自动归档不活跃聊天与蓝点消息通知。你可以配置字体、字号、主题、壁纸、提示音和通知，让长时间工作更适合自己的习惯。记忆可以按会话独立开关，也可以在设置中统一管理。
 
 ### 离开电脑，继续管理任务
 
@@ -191,7 +195,7 @@ v1.8.0 还带来了新的系统标题栏、胶囊面板、开机动画、彩纸�
 
 ## 从第一条任务开始
 
-1. **安装：** 从 [Releases](https://github.com/ViaTumLab/Yan-Agent/releases) 下载 Windows x64 安装包并启动应用。
+1. **安装：** 从 [Releases](https://github.com/666-gy/Yan-Agent/releases) 下载 Windows x64 安装包并启动应用。
 2. **连接模型：** 在模型服务配置中添加服务地址、API Key 和对应协议，刷新并启用模型。
 3. **选择工作区：** 打开项目目录，或从 Blank 聊天开始（Blank 支持完全磁盘写入，仍受沙盒、权限与审批约束）。
 4. **选择 Agent 模式：** 一般开发用标准模式；聊天与生图生视频可选日常模式；需要极简上下文时选极简模式。
@@ -205,12 +209,15 @@ v1.8.0 还带来了新的系统标题栏、胶囊面板、开机动画、彩纸�
 
 ### 从源码启动
 
-使用 Windows x64、Node.js 和 npm：
+使用 Windows x64、Git、Node.js、npm 和 .NET Framework 4.x：
 
 ```powershell
-git clone https://github.com/ViaTumLab/Yan-Agent.git
+git clone --branch source-v2.0.0-beta.2-rc.3 https://github.com/666-gy/Yan-Agent.git
 cd Yan-Agent
 npm ci
+npm run kernel:v2:install
+npm run build:desktop-bridge
+npm run build:cua-driver
 npm start
 ```
 
@@ -222,10 +229,15 @@ npm start
 | `npm run build:cua-driver` | 准备电脑操控运行时。 |
 | `npm run build:playwright` | 准备 Playwright 运行时。 |
 | `npm test` | 运行项目单元测试。 |
-| `npm run build` | 构建 Windows 安装包并执行相关打包检查。 |
-| `npm run build:release` | 构建安装包与便携版。 |
+| `npm run test:smoke` | 运行核心功能冒烟测试。 |
+| `npm run kernel:v2:check` | 检查内核完整性及进程生命周期。 |
+| `npm run build:release` | 生成 Windows NSIS 安装包和 RC2 → RC3 差分包并执行打包验收。 |
 
-构建产物位于 `dist/`。构建脚本可能下载组件，并需要对应系统工具；端到端测试可能依赖桌面应用、账号和模型服务。
+首次内核构建需要联网拉取 OpenCode v2.4.2，应用 5 个补丁，并按清单校验 Node.js 26.4.0 和内核文件。详见[内核构建说明](vendor/opencode-v2/UPSTREAM.md)。
+
+打包前，请从 [RC2 Release](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.2) 下载基准安装包，保存为 `dist/2.0.0-Beta2-RC2/Yan.Agent.Setup.v2.0.0.Beta2-RC2.exe`，无需安装。发行脚本会核对其 SHA-256。构建产物位于 `dist/2.0.0-Beta2-RC3/`。
+
+可选：如需同时提供深浅色快捷方式图标，在打包前用 Windows SDK 的资源编译器和 Visual Studio 链接器将 [图标资源](build/logo-icons.rc) 编译为只含资源的 `renderer/assets/logo-icons.dll`（x64，无入口点）。
 
 ### 代码入口
 
@@ -252,13 +264,12 @@ npm start
 
 ## 参与项目
 
-欢迎通过 [Issues](https://github.com/ViaTumLab/Yan-Agent/issues) 分享使用反馈、复现问题和功能建议，也欢迎提交 Pull Request 改进实现、测试与文档。
+欢迎通过 [Issues](https://github.com/666-gy/Yan-Agent/issues) 分享使用反馈、复现问题和功能建议，也欢迎提交 Pull Request 改进实现、测试与文档。
 
 报告问题时请附上应用版本、复现步骤、预期与实际结果，以及脱敏日志或截图。提交代码前运行相关检查，并说明改动范围和验证结果。
 
 ## 开源与致谢
 
-Yan Agent 使用 [MIT License](LICENSE)。感谢为模型工具、桌面应用、浏览器自动化与开源生态贡献代码的开发者。第三方组件、技能与插件遵循各自许可，详见 [第三方致谢](lib/THIRD_PARTY_NOTICES.md) 和 [技能致谢](lib/skills/THIRD_PARTY_NOTICES.md)。
+Yan Agent 使用 [MIT License](LICENSE)。感谢为模型工具、桌面应用、浏览器自动化与开源生态贡献代码的开发者。第三方组件、技能与插件遵循各自许可，详见 [第三方致谢](lib/THIRD_PARTY_NOTICES.md) 和 [技能致谢](lib/skills/THIRD_PARTY_NOTICES.md)。 更新弹窗中的第三方图像与标识见[素材说明](preview/astra-update/NOTICE.md)。
 
-**开始使用 Yan Agent 进行构建。** [下载 v1.8.0](https://github.com/ViaTumLab/Yan-Agent/releases)
-
+**开始使用 Yan Agent 进行构建。** [下载 v2.0.0 Beta2-RC3](https://github.com/666-gy/Yan-Agent/releases/tag/v2.0.0-beta.2-rc.3)

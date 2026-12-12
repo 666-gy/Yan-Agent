@@ -1,0 +1,10 @@
+{
+  "id": "muck",
+  "name": "消粪",
+  "version": "1.0.0",
+  "description": "查看 Yan 当前内存占用，并清理可再生成的缓存。",
+  "main": "index.js",
+  "styles": "index.css",
+  "enabled": true,
+  "order": 10
+}

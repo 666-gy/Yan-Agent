@@ -104,6 +104,25 @@ test('read-denied sessions receive no project text', async t => {
   assert.doesNotMatch(output.system.join('\n'), /ROOT_RULE|YAN_OVERRIDE|SOURCE_RULE|YAN PROJECT RULES/);
 });
 
+test('numbered read delivers scope before patch generation, but changed scope still blocks the write', async t => {
+  const root = repo(t), file = path.join(root, 'src', 'example.js');
+  fs.writeFileSync(file, 'old');
+  fs.writeFileSync(path.join(root, 'src', 'package.json'), '{"scripts":{"test":"node --test"}}');
+  let action = 'allow';
+  const factory = (await import('../lib/coding-environment-plugin.mjs')).default;
+  const plugin = await factory({ directory: root, client: { session: { get: async () => ({ id: 's', permission: [{ permission: 'read', pattern: '*', action }] }) } } });
+  const read = async () => {
+    const result = { output: 'Read file src/example.js, lines 1-1\n1: old', metadata: {} };
+    await plugin['tool.execute.after']({ sessionID: 's', tool: 'read', args: { path: file } }, result); return result.output;
+  };
+  const before = () => plugin['tool.execute.before']({ tool: 'apply_patch', sessionID: 's' }, { args: { patchText: '*** Begin Patch\n*** Update File: src/example.js\n@@\n-old\n+new\n*** End Patch' } });
+  action = 'deny'; assert.doesNotMatch(await read(), /SOURCE_RULE|Package manifests/);
+  action = 'allow'; const visible = await read(); assert.match(visible, /SOURCE_RULE/); assert.match(visible, /Package manifests/);
+  await before();
+  fs.writeFileSync(path.join(root, 'src', 'AGENTS.md'), 'CHANGED_WHILE_GENERATING');
+  await assert.rejects(before(), /CHANGED_WHILE_GENERATING/);
+});
+
 test('cross-workspace targets pass the kernel hook instead of being blocked', async t => {
   const root = repo(t);
   const sibling = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-sibling-'));

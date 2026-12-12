@@ -139,3 +139,38 @@ test('explicit local file roots remain scoped to the opening session and main wi
   assert.equal((await handlers['project-files:read'](event, { ...payload, rootToken: 'unknown' })).ok, false);
   assert.equal((await handlers['project-files:resolve']({ sender: { id: 9 } }, { sessionId: 'one', path: target })).ok, false);
 });
+
+test('document previews reject writes even with a valid version and edit range', async t => {
+  const { saveProjectEdits } = require('../lib/main/project-files');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yan-read-only-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const ext of ['doc', 'DOCX', 'xls', 'XLSX', 'pdf']) {
+    const name = 'preview.' + ext;
+    const target = path.join(root, name);
+    await fs.writeFile(target, 'original');
+    const stat = await fs.stat(target);
+    await assert.rejects(saveProjectEdits(root, name, {
+      version: stat.size + ':' + stat.mtimeMs,
+      edits: [{ offset: 0, end: 8, content: 'modified' }]
+    }), /仅支持预览/);
+    assert.equal(await fs.readFile(target, 'utf8'), 'original');
+  }
+});
+
+test('Excel previews retain worksheet order, sparse cell positions and displayed values', async t => {
+  const xlsx = require('@e965/xlsx');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yan-sheets-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const book = xlsx.utils.book_new();
+  xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([]), '空表');
+  const sheet = xlsx.utils.aoa_to_sheet([]);
+  xlsx.utils.sheet_add_aoa(sheet, [[0, '文本']], { origin: 'AB101' });
+  xlsx.utils.book_append_sheet(book, sheet, '数据');
+  for (const name of ['sample.xls', 'sample.xlsx']) {
+    xlsx.writeFile(book, path.join(root, name));
+    const preview = await readProjectFile(root, name);
+    assert.equal(preview.kind, 'spreadsheet');
+    assert.deepEqual(preview.sheets.map(item => item.name), ['空表', '数据']);
+    assert.deepEqual(preview.sheets[1].cells[100], { 27: '0', 28: '文本' });
+  }
+});

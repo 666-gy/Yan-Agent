@@ -35,6 +35,25 @@ test('telemetry distinguishes missing cache data from a reported zero',async()=>
  assert.equal(usageMetrics({input_tokens:100,cached_tokens:80}).cacheHitRate,.8);
 });
 
+test('ANTL fingerprints distinguish native system, affinity and effort changes without exposing values', async () => {
+ const {requestFingerprint}=await import('../lib/provider-telemetry.mjs');
+ const base={model:'claude-fixture',system:[{type:'text',text:'private-system',cache_control:{type:'ephemeral'}}],
+  messages:[{role:'user',content:[{type:'text',text:'private-question'}]}],metadata:{user_id:'private-route'},output_config:{effort:'medium'}};
+ requestFingerprint(base,'antl-native');
+ const unchanged=requestFingerprint(structuredClone(base),'antl-native');
+ assert.equal(unchanged.systemChanged,false);assert.equal(unchanged.controlsChanged,false);
+ const system=requestFingerprint({...base,system:[{type:'text',text:'private-changed'}]},'antl-native');
+ assert.equal(system.systemChanged,true);assert.equal(system.controlsChanged,false);
+ const route=requestFingerprint({...base,metadata:{user_id:'private-other'}},'antl-native');
+ assert.equal(route.controlsChanged,true);
+ const effort=requestFingerprint({...base,metadata:{user_id:'private-other'},output_config:{effort:'high'}},'antl-native');
+ assert.equal(effort.systemChanged,false);assert.equal(effort.controlsChanged,true);
+ assert.doesNotMatch(JSON.stringify([unchanged,system,route,effort]),/private-/);
+ const responses={model:'fixture',instructions:'a',input:[{role:'user',content:'q'}]};
+ requestFingerprint(responses,'responses-system');
+ assert.equal(requestFingerprint({...responses,instructions:'b'},'responses-system').systemChanged,true);
+});
+
 test('DSML normalizes relay cache aliases before the SDK consumes usage', async () => {
  const {createYanDsmlProvider}=await import('../lib/opencode-dsml-provider.mjs');
  const payload={id:'fixture',choices:[{index:0,message:{role:'assistant',content:'ok'},finish_reason:'stop'}],

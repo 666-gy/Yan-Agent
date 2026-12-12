@@ -103,6 +103,10 @@ async function guestState(page, tabId) {
     } catch (error) {
       throw new Error(`Yan Renderer did not finish browser initialization: ${rendererErrors.join('\n') || error.message}`);
     }
+    if (await page.locator('#yanStartupHello').count()) {
+      await page.locator('#yanStartupHello .hello-enter').click({ timeout: 20000 });
+      await page.locator('#yanStartupHello').waitFor({ state: 'detached' });
+    }
     const kernel = await page.evaluate(() => window.yan.getConfig().then(config => config.executionKernel));
     assert.equal(kernel.id, 'yan-kernel');
     assert.equal(kernel.name, 'Yan Kernel');
@@ -139,9 +143,8 @@ async function guestState(page, tabId) {
         role: document.querySelector('#attachmentMenu')?.getAttribute('role'),
         workModeLauncherExpanded: document.querySelector('#composerSkillWorkModeAction')?.getAttribute('aria-expanded')
       }));
-      assert.deepEqual(addMenu.labels.slice(0, 3), ['添加附件', '优化你的prompt', '使用/选择技能或工作方式']);
+      assert.deepEqual(addMenu.labels.slice(0, 3), ['添加附件', '应用快照', '绘图']);
       assert.equal(addMenu.role, 'menu');
-      assert.equal(addMenu.workModeLauncherExpanded, 'false');
       await page.screenshot({ path: addMenuScreenshotPath });
       await page.locator('#attachBtn').click();
     }
@@ -202,17 +205,33 @@ async function guestState(page, tabId) {
     assert.equal(takeover.userUrlIntact, true);
     assert.equal(takeover.controlled, true);
     assert.equal(takeover.takeoverVisible, true);
-    assert.equal(takeover.label, 'Yan Agent正在操控Browser');
-    assert.equal(takeover.handButton, true);
+    assert.equal(takeover.label, undefined);
+    assert.equal(takeover.handButton, false);
     assert.equal(takeover.topStatusHidden, true);
-    assert.equal(takeover.shieldFocused, true);
-    assert.equal(takeover.addressDisabled, true);
+    assert.equal(takeover.shieldFocused, false);
+    assert.equal(takeover.addressDisabled, false);
     assert.equal(takeover.controls.find(item => item.action === 'reload')?.disabled, false);
-    assert.equal(takeover.controls.filter(item => item.action !== 'reload').every(item => item.disabled), true);
+    assert.equal(takeover.controls.every(item => !item.disabled), true);
     assert.ok(takeover.rightWidth >= initialRightWidth + 80, JSON.stringify({ initialRightWidth, expanded: takeover.rightWidth }));
     const expandedRightWidth = await page.evaluate(() => (
       parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rs-w')) || 0
     ));
+
+    const collaborative = await page.evaluate(async id => {
+      const controller = browserTabControllers.get(id);
+      const tab = openRightSidebarTabs.find(item => item.id === id);
+      const favicon = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>');
+      updateBrowserTabFavicon(id, [favicon]);
+      const pinned = rightSidebarTabIconMarkup(tab).includes('data-keyline-icon="cursor-click"');
+      renderRightSidebarTabs();
+      const pinnedAfterRender = !!document.querySelector(`[data-rs-tab-unit="${id}"] [data-keyline-icon="cursor-click"]`);
+      const border = getComputedStyle(controller.agentTakeover, '::before').content;
+      return { pinned, pinnedAfterRender, faviconSaved: tab.favicon === favicon, border };
+    }, agentTabId);
+    assert.equal(collaborative.pinned, true);
+    assert.equal(collaborative.pinnedAfterRender, true);
+    assert.equal(collaborative.faviconSaved, true);
+    assert.ok(['none', 'normal'].includes(collaborative.border));
 
     const snapshot = await command(page, runId, 'snapshot');
     assert.equal(snapshot.ok, true);
@@ -360,8 +379,8 @@ async function guestState(page, tabId) {
     assert.ok(inspection.brokenImages.length >= 1);
     assert.ok(inspection.invalidFields.includes('requiredEmail'));
     assert.ok(inspection.canvases.length >= 1);
-    assert.ok(inspection.canvases[0].sample.pixelCoverage < 0.1);
-    assert.ok(inspection.canvases[0].warnings.some(message => message.includes('transparent or unpainted')));
+    assert.equal(inspection.canvases[0].kind, 'webgl');
+    assert.equal(inspection.canvases[0].webgl.contextLost, false);
     assert.ok(inspection.diagnostics.console.some(entry => String(entry.message || entry).includes('fixture console diagnostic')));
     const returnedToTop = await command(page, runId, 'scroll', { direction: 'up', amount: 1200 });
     assert.equal(returnedToTop.ok, true);
@@ -387,14 +406,21 @@ async function guestState(page, tabId) {
     }, agentTabId);
     assert.equal(cursorVisible, true);
 
-    await page.locator(
-      `[data-browser-tab-id="${agentTabId}"] .browser-agent-control-label-button`
-    ).click();
+    await page.evaluate(id => {
+      const controller = browserTabControllers.get(id);
+      updateBrowserTabFavicon(id, ['data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>')]);
+      controller.urlInput.focus();
+    }, agentTabId);
+    await page.keyboard.press('Escape');
     await page.waitForFunction(id => !document.querySelector(`[data-browser-tab-id="${id}"]`)?.classList.contains('agent-controlled'), agentTabId);
     const retainedRightWidth = await page.evaluate(() => (
       parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rs-w')) || 0
     ));
     assert.equal(retainedRightWidth, expandedRightWidth);
+    assert.equal(await page.evaluate(id => {
+      const tab = openRightSidebarTabs.find(item => item.id === id);
+      return rightSidebarTabIconMarkup(tab).includes('rs-tab-favicon');
+    }, agentTabId), true);
     const afterEscape = await command(page, runId, 'status');
     assert.equal(afterEscape.code, 'BROWSER_AGENT_CONTROL_RELEASED');
 

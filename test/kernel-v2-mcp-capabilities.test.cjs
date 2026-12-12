@@ -15,7 +15,7 @@ test('only enabled bundled entrypoints defer; external and disabled services ret
   assert.equal(config.mcp.servers.yan_web.disabled, undefined, 'never mutate the input policy');
   assert.equal(deferredConfig(config).mcp.servers.external, builtin);
   assert.deepEqual(deferredServers({ mcp: { servers: { yan_web: { ...builtin, disabled: true } } } }), {});
-  assert.equal(Object.keys(capabilities).length, 10);
+  assert.equal(Object.keys(capabilities).length, 11);
 });
 
 test('connection entrypoints follow mode/custom tool whitelists and no-tools utilities stay denied', () => {

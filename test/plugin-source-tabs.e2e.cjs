@@ -80,8 +80,8 @@ const output = path.join(root, 'output/playwright/plugin-source-tabs');
     assert.ok((await installBtn.boundingBox()).x < (await createBtn.boundingBox()).x, 'install sits left of create');
     await installBtn.click();
     await page.locator('#pluginInstallDialog[open]').waitFor();
-    assert.equal(await page.locator('#pluginInstallTitle').textContent(), '安装 Yan Agent 官方社区插件');
-    assert.equal(await page.locator('#pluginInstallInput').getAttribute('placeholder'), '输入插件包名，YanPlugin-开头，如YanPlugin-Ramol');
+    assert.equal(await page.locator('#pluginInstallTitle').textContent(), '安装插件');
+    assert.equal(await page.locator('#pluginInstallInput').getAttribute('placeholder'), '输入插件名称，或 GitHub 仓库地址（owner/YanPlugin-xxx）');
     assert.match(await page.locator('.plugin-install-warning').textContent(), /请再次核查你安装的插件没有安全问题/);
     assert.match(await page.locator('.plugin-install-warning').textContent(), /泄露你的本机数据/);
     const inputStyle = await page.locator('#pluginInstallInput').evaluate(el => {
